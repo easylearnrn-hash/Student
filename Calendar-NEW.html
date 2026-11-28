@@ -5557,6 +5557,7 @@
                 <div style="margin-top: 16px; padding: 12px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   � This will cancel the class for all students in Group ${groupName}.
                 </div>
+                ${dateStr >= getLATodayISO() ? `<div style="margin-top: 10px; font-size: 13px; color: rgba(255,255,255,0.6);">📲 A cancellation notice will also be sent to the Group ${groupName} WhatsApp chat.</div>` : ''}
               </div>
             `
           );
@@ -5586,11 +5587,42 @@
           // Reload skipped classes and refresh calendar
           await loadSkippedClasses();
           renderCalendar();
+
+          // WhatsApp notice runs separately: a messaging problem must never undo or block the cancellation.
+          notifyClassCancelledWhatsApp(groupName, dateStr);
         } catch (error) {
           console.error('❌ Failed to cancel class:', error);
           
           // Error notification
           showCalToast(`❌ Failed to cancel class: ${error.message}`, 'error');
+        }
+      }
+
+      async function notifyClassCancelledWhatsApp(groupName, dateStr) {
+        try {
+          const { data: { session } } = await supabaseClient.auth.getSession();
+          if (!session) throw new Error('not signed in');
+          const res = await fetch(`${SUPABASE_URL}/functions/v1/whatsapp-reminders`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
+            body: JSON.stringify({ action: 'notify_class_cancelled', group_name: groupName, class_date: dateStr })
+          });
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+          const skipReasons = {
+            disabled: 'Cancellation notices are switched off in WhatsApp Automation',
+            no_chat: `No WhatsApp chat is set for Group ${groupName} (WhatsApp Automation → Message)`,
+            past_class: 'The class date has passed',
+            already_sent: `A cancellation notice for this class was already sent`,
+            not_cancelled: 'The cancellation was not found'
+          };
+          if (out.status === 'sent') showCalToast(`📲 Cancellation sent to Group ${groupName} on WhatsApp`, 'success');
+          else if (out.status === 'dry_run') showCalToast(`🧪 Test mode: cancellation notice for Group ${groupName} was not delivered`, 'info');
+          else if (out.status === 'failed') showCalToast(`⚠️ Class canceled, but the WhatsApp notice failed: ${out.reason || 'unknown error'}`, 'error');
+          else showCalToast(`ℹ️ Class canceled. No WhatsApp notice sent — ${skipReasons[out.reason] || out.reason}`, 'info');
+        } catch (err) {
+          console.error('❌ WhatsApp cancellation notice failed:', err);
+          showCalToast(`⚠️ Class canceled, but the WhatsApp notice failed: ${err.message}`, 'error');
         }
       }
 
