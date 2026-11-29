@@ -44,7 +44,7 @@ import {
   statusBlock,
   WEEKDAY_NAMES,
   weekdayIndex,
-} from './unpaid.ts';
+} from '../_shared/unpaid.ts';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
 const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
