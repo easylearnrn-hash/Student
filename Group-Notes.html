@@ -2964,7 +2964,7 @@
 
         // Render with fresh data. When the screen was already painted from the snapshot, skip
         // the re-render if nothing changed so the page doesn't flicker or reset under the admin.
-        if (!paintedFromSnapshot || groupNotesDataSignature() !== snapshotSignature) {
+        if (!paintedFromSnapshot || groupNotesDataSignature() !== snapshotSignature || lastRenderedGroup !== currentGroup) {
           await renderSystems();
         }
       } catch (error) {
@@ -4031,11 +4031,14 @@ Kind regards,
 
     async function getOngoingSystemName() {
       const now = Date.now();
-      if (ongoingCache.group === currentGroup && ongoingCache.name !== undefined &&
+      // The group can change while the lookup is in flight (the page starts on Group A, then switches to the first
+      // active group), so the answer is always filed under the group it was requested for.
+      const requestedGroup = currentGroup;
+      if (ongoingCache.group === requestedGroup && ongoingCache.name !== undefined &&
           (now - ongoingCache.timestamp) < ongoingCache.ttl) {
         return ongoingCache.name;
       }
-      const groupLetter = currentGroup.replace('Group ', '');
+      const groupLetter = requestedGroup.replace('Group ', '');
       try {
         const { data: folders } = await supabaseClient
           .from('note_folders')
@@ -4045,7 +4048,7 @@ Kind regards,
           .is('deleted_at', null)
           .limit(1);
         const name = (folders && folders.length > 0) ? folders[0].folder_name : null;
-        ongoingCache.group = currentGroup;
+        ongoingCache.group = requestedGroup;
         ongoingCache.name = name;
         ongoingCache.timestamp = now;
         return name;
@@ -4060,7 +4063,11 @@ Kind regards,
     }
 
     // ===== RENDER SYSTEMS =====
+    // The group the systems list was last drawn for; used to redraw when the group changes after a first paint.
+    let lastRenderedGroup = null;
+
     async function renderSystems() {
+      lastRenderedGroup = currentGroup;
       const container = getCachedDOM('systemsContainer') || document.getElementById('systemsContainer');
       if (container) setCachedDOM('systemsContainer', container);
       
