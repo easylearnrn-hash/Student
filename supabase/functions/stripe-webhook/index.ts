@@ -216,12 +216,6 @@ serve(async (req: Request) => {
         uniqueUnits.push({ date: dateStr, group });
       });
 
-      const splitAmounts = splitAmountByUnits(amountDollars, uniqueUnits.length);
-      const amountByUnitKey = new Map<string, number>();
-      uniqueUnits.forEach((unit, idx) => {
-        amountByUnitKey.set(paymentUnitKey(unit.date, unit.group), splitAmounts[idx] ?? 0);
-      });
-
       // Idempotency by class billing unit (date + class_group), not by notes only.
       const dateFilter = Array.from(new Set(uniqueUnits.map((u) => u.date)));
       const { data: existingRows, error: existingErr } = await supabaseAdmin
@@ -241,9 +235,15 @@ serve(async (req: Request) => {
           console.log(`ℹ️ PaymentIntent ${pi.id} already fully recorded for student ${student_id}.`);
         } else {
           // Insert one paid record per missing class billing unit.
-          const rows = missingUnits.map((unit) => ({
+          // The whole payment amount is spread over the units actually recorded, so the money of a unit that was
+          // already recorded (and therefore skipped) is not silently dropped.
+          if (missingUnits.length < uniqueUnits.length) {
+            console.warn(`⚠️ PaymentIntent ${pi.id}: ${uniqueUnits.length - missingUnits.length} of ${uniqueUnits.length} units were already recorded; recording the full $${amountDollars} over the remaining ${missingUnits.length}.`);
+          }
+          const recordedAmounts = splitAmountByUnits(amountDollars, missingUnits.length);
+          const rows = missingUnits.map((unit, idx) => ({
             student_id     : student_id,
-            amount         : amountByUnitKey.get(paymentUnitKey(unit.date, unit.group)) ?? 0,
+            amount         : recordedAmounts[idx] ?? 0,
             status         : 'paid',
             payment_method : 'stripe',
             date           : unit.date,

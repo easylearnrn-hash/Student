@@ -12,8 +12,15 @@
  */
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { evaluatePayment, laTodayISO, loadStudentDataset } from '../_shared/validate-payment.ts';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
+const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
+const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
+// enforce (default) = reject bad requests | log = only log them | off = skip the check.
+// To switch off in an emergency: supabase secrets set PAYMENT_VALIDATION=off
+const PAYMENT_VALIDATION = (Deno.env.get('PAYMENT_VALIDATION') ?? 'enforce').toLowerCase();
 
 const CORS = {
   'Access-Control-Allow-Origin' : '*',
@@ -196,6 +203,35 @@ serve(async (req: Request) => {
   }
   if (classGroupsArr.length > classDatesArr.length) {
     classGroupsArr = classGroupsArr.slice(0, classDatesArr.length);
+  }
+
+  // ── Check the request against what the student really owes ────────────────
+  // A browser-supplied amount/date is never trusted for a payment tied to class dates.
+  // If the check itself cannot run (database hiccup) the payment is allowed and the error is logged,
+  // so a technical problem never blocks a student from paying.
+  if (PAYMENT_VALIDATION !== 'off' && classDatesArr.length > 0 && student_id && SB_URL && SB_SERVICE_KEY) {
+    try {
+      const sb = createClient(SB_URL, SB_SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+      const ds = await loadStudentDataset(sb, student_id);
+      const verdict = evaluatePayment(ds, {
+        studentId: student_id,
+        subtotal: Number(subtotal_dollars),
+        dates: classDatesArr,
+        groups: classGroupsArr,
+        invoiceRef: invoice_ref || '',
+      }, laTodayISO());
+      if (!verdict.ok) {
+        console.warn(`⛔ Payment request ${PAYMENT_VALIDATION === 'enforce' ? 'rejected' : 'flagged'} [${verdict.code}] student=${student_id} subtotal=${subtotal_dollars} dates=${classDatesArr.join(',')} ref=${invoice_ref}`);
+        if (PAYMENT_VALIDATION === 'enforce') {
+          return new Response(
+            JSON.stringify({ error: verdict.message, code: verdict.code }),
+            { status: 400, headers: { ...CORS, 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+    } catch (e) {
+      console.error('Payment validation could not run (allowing payment):', (e as Error)?.message);
+    }
   }
 
   const groupLabel = group_name ? ` Group ${group_name}` : '';

@@ -5546,6 +5546,10 @@
           const groupStudents = (studentsByGroup.get(groupName) || [])
             .filter(s => isStudentActiveOnDate(s, dateStr));
           
+          // Payments already made for this class will move to each student's next class day
+          const movablePayments = collectMovablePayments(groupName, dateStr);
+          const paidStudentCount = movablePayments.length;
+          
           // Show confirmation dialog
           const confirmed = await showConfirmDialog(
             'Cancel Class?',
@@ -5554,9 +5558,11 @@
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Group:</strong> ${groupName}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Date:</strong> ${dateStr}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Students:</strong> ${groupStudents.length}</div>
+                ${paidStudentCount > 0 ? `<div style="margin-top: 10px; font-size: 13px; color: rgba(255,255,255,0.75);">💳 ${paidStudentCount} student${paidStudentCount !== 1 ? 's have' : ' has'} already paid for this class. Their payment will move to their next class day.</div>` : ''}
                 <div style="margin-top: 16px; padding: 12px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   � This will cancel the class for all students in Group ${groupName}.
                 </div>
+                ${dateStr >= getLATodayISO() ? `<div style="margin-top: 10px; font-size: 13px; color: rgba(255,255,255,0.6);">📲 A cancellation notice will also be sent to the Group ${groupName} WhatsApp chat.</div>` : ''}
               </div>
             `
           );
@@ -5583,14 +5589,183 @@
           // Close the modal
           closeDayModal();
 
-          // Reload skipped classes and refresh calendar
+          // Reload skipped classes, then move the payments of this class to each student's next class day
           await loadSkippedClasses();
+          rebuildAllIndexes();
+          const moveResult = await moveCancelledClassPayments(groupName, dateStr, movablePayments);
+          if (moveResult.moved.length > 0) {
+            await Promise.all([loadPayments(), loadPaymentRecords(), loadCreditPayments()]);
+            rebuildAllIndexes();
+          }
           renderCalendar();
+          if (moveResult.moved.length > 0) {
+            showCalToast(`💳 ${moveResult.moved.length} payment${moveResult.moved.length !== 1 ? 's' : ''} moved to the next class day`, 'success');
+          }
+          if (moveResult.failed.length > 0) {
+            const names = [...new Set(moveResult.failed.map(f => f.student.name))].join(', ');
+            showCalToast(`⚠️ Could not move the payment for: ${names}. Please move it manually.`, 'warning');
+          }
+
+          // WhatsApp notice runs separately: a messaging problem must never undo or block the cancellation.
+          notifyClassCancelledWhatsApp(groupName, dateStr);
         } catch (error) {
           console.error('❌ Failed to cancel class:', error);
           
           // Error notification
           showCalToast(`❌ Failed to cancel class: ${error.message}`, 'error');
+        }
+      }
+
+      // ── Payments of a cancelled class move to the student's next class day ──────────────────
+
+      function addDaysISO(dateStr, n) {
+        const d = new Date(`${dateStr}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + n);
+        return d.toISOString().slice(0, 10);
+      }
+
+      // Same student matching as the payment index: by the payment's student id fields, or by payer/student name.
+      function paymentBelongsToStudent(p, student) {
+        const sid = String(student.id);
+        const idFields = [p.student_id, p.linked_student_id, p.derived_student_id, p.resolved_student_id, p.studentid];
+        if (idFields.some(v => v != null && String(v) === sid)) return true;
+        const names = [
+          p.payer_name, p.resolved_student_name, p.student_name, p.student_full_name, p.studentname,
+          p.studentNameFromMessage, p.studentNameHint, p.student_name_hint, p.studentName, p.student_display_name, p.student
+        ].filter(Boolean);
+        return names.some(n => {
+          const ids = nameToStudentIds.get(normalizeName(n));
+          return !!ids && ids.has(sid);
+        });
+      }
+
+      // Every real payment that covers `dateStr` for this student. Excused / ignored / enrollment rows are not payments.
+      function findMovableSources(student, groupName, dateStr) {
+        const sid = String(student.id);
+        const sources = [];
+        paymentRecordsData.forEach(pr => {
+          if (String(pr.student_id) !== sid) return;
+          if (normalizeDateString(pr.date) !== dateStr) return;
+          if (String(pr.status || '').toLowerCase() !== 'paid') return;
+          if (['excused', 'ignored', 'manual_enrollment'].includes(String(pr.payment_method || '').toLowerCase())) return;
+          if (pr.class_group && String(pr.class_group) !== String(groupName)) return;
+          sources.push({ type: 'record', row: pr });
+        });
+        creditPaymentsData.forEach(cp => {
+          if (String(cp.student_id) !== sid) return;
+          if (normalizeDateString(cp.applied_class_date || cp.class_date) !== dateStr) return;
+          if (cp.class_group && String(cp.class_group) !== String(groupName)) return;
+          sources.push({ type: 'credit', row: cp });
+        });
+        paymentsData.forEach(p => {
+          if (!paymentBelongsToStudent(p, student)) return;
+          const dates = extractForClassDates(p, p.date).map(normalizeDateString);
+          if (dates.includes(dateStr)) sources.push({ type: 'zelle', row: p, dates });
+        });
+        return sources;
+      }
+
+      function collectMovablePayments(groupName, dateStr) {
+        const out = [];
+        (studentsByGroup.get(groupName) || []).forEach(student => {
+          const sources = findMovableSources(student, groupName, dateStr);
+          if (sources.length > 0) out.push({ student, sources });
+        });
+        return out;
+      }
+
+      // The student's next class that is not cancelled, absent, ignored or already paid.
+      function findNextPayableClassDate(student, groupName, afterDate, usedTargets) {
+        const group = groupsData.find(g => g.group_name === groupName);
+        if (!group) return null;
+        const oneTime = new Set(
+          (Array.isArray(group.one_time_schedules) ? group.one_time_schedules : [])
+            .map(ot => String((ot && ot.date) || '').split('T')[0]).filter(Boolean)
+        );
+        for (let i = 1; i <= 120; i++) {
+          const d = addDaysISO(afterDate, i);
+          const enrolled = manualEnrollments.has(`${student.id}-${d}`);
+          if (!isScheduledClassDate(d, group) && !oneTime.has(d) && !enrolled) continue;
+          if (isClassSkippedCached(d, groupName)) continue;
+          if (!isStudentActiveOnDate(student, d)) continue;
+          if (isAbsentCached(d, student.id) || isIgnoredCached(d, student.id)) continue;
+          if (usedTargets.has(d)) continue;
+          if (hasPaymentCached(student.id, d, student).hasPayment) continue;
+          return d;
+        }
+        return null;
+      }
+
+      async function applyPaymentMove(src, fromDate, toDate) {
+        const note = `Moved from ${fromDate} (class cancelled)`;
+        let result;
+        if (src.type === 'record') {
+          result = await supabaseClient.from('payment_records')
+            .update({ date: toDate, notes: [src.row.notes, note].filter(Boolean).join(' | ') })
+            .eq('id', src.row.id).select('id');
+        } else if (src.type === 'credit') {
+          result = await supabaseClient.from('credit_payments')
+            .update({ applied_class_date: toDate, note: [src.row.note, note].filter(Boolean).join(' | ') })
+            .eq('id', src.row.id).select('id');
+        } else {
+          const dates = Array.from(new Set(src.dates.map(d => (d === fromDate ? toDate : d)))).sort();
+          result = await supabaseClient.from('payments')
+            .update({ for_class_dates: dates })
+            .eq('id', src.row.id).select('id');
+        }
+        if (result.error) throw result.error;
+        if (!result.data || result.data.length === 0) throw new Error('The payment could not be updated (no permission?)');
+        src.row._movedAway = true; // a payment shared by two matching students is moved only once
+      }
+
+      async function moveCancelledClassPayments(groupName, dateStr, movable) {
+        const moved = [];
+        const failed = [];
+        for (const { student, sources } of movable) {
+          const usedTargets = new Set();
+          for (const src of sources) {
+            if (src.row._movedAway) continue;
+            const target = findNextPayableClassDate(student, groupName, dateStr, usedTargets);
+            if (!target) { failed.push({ student, reason: 'no upcoming class' }); continue; }
+            try {
+              await applyPaymentMove(src, dateStr, target);
+              usedTargets.add(target);
+              moved.push({ student, from: dateStr, to: target });
+              console.log(`💳 Moved ${student.name}'s payment: ${dateStr} → ${target}`);
+            } catch (e) {
+              console.error(`❌ Could not move ${student.name}'s payment:`, e);
+              failed.push({ student, reason: (e && e.message) || 'update failed' });
+            }
+          }
+        }
+        return { moved, failed };
+      }
+
+      async function notifyClassCancelledWhatsApp(groupName, dateStr) {
+        try {
+          const { data: { session } } = await supabaseClient.auth.getSession();
+          if (!session) throw new Error('not signed in');
+          const res = await fetch(`${SUPABASE_URL}/functions/v1/whatsapp-reminders`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
+            body: JSON.stringify({ action: 'notify_class_cancelled', group_name: groupName, class_date: dateStr })
+          });
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+          const skipReasons = {
+            disabled: 'Cancellation notices are switched off in WhatsApp Automation',
+            no_chat: `No WhatsApp chat is set for Group ${groupName} (WhatsApp Automation → Message)`,
+            past_class: 'The class date has passed',
+            already_sent: `A cancellation notice for this class was already sent`,
+            not_cancelled: 'The cancellation was not found'
+          };
+          if (out.status === 'sent') showCalToast(`📲 Cancellation sent to Group ${groupName} on WhatsApp`, 'success');
+          else if (out.status === 'dry_run') showCalToast(`🧪 Test mode: cancellation notice for Group ${groupName} was not delivered`, 'info');
+          else if (out.status === 'failed') showCalToast(`⚠️ Class canceled, but the WhatsApp notice failed: ${out.reason || 'unknown error'}`, 'error');
+          else showCalToast(`ℹ️ Class canceled. No WhatsApp notice sent — ${skipReasons[out.reason] || out.reason}`, 'info');
+        } catch (err) {
+          console.error('❌ WhatsApp cancellation notice failed:', err);
+          showCalToast(`⚠️ Class canceled, but the WhatsApp notice failed: ${err.message}`, 'error');
         }
       }
 
