@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_automation_settings (
                             CHECK (schedule_mode IN ('manual','class_day','before_class','after_class','daily','weekly','custom')),
   also_after_class          BOOLEAN      NOT NULL DEFAULT FALSE,   -- before_class / class_day: ALSO send when the class ends
   cancel_notify_enabled     BOOLEAN      NOT NULL DEFAULT TRUE,    -- send a WhatsApp notice to the group when a class is cancelled in the Calendar
+  class_start_notify_enabled BOOLEAN     NOT NULL DEFAULT TRUE,    -- post the Google Meet link to the group's WhatsApp chat when a class is started
+  class_start_message_template TEXT      NOT NULL DEFAULT E'🎥 *Your class is starting now!*\n\nHello Group {{group_name}}!\n\nJoin here:\n{{meet_link}}\n\nSee you in class! 😊',
   cancel_message_template   TEXT         NOT NULL DEFAULT E'🚫 *Class Cancelled*\n\nHello Group {{group_name}}!\n\nYour class on *{{class_date}}*{{class_time}} has been cancelled.\n\nWe will let you know about the next class. Thank you for your understanding! 🙏',
   class_duration_minutes    INT          NOT NULL DEFAULT 90 CHECK (class_duration_minutes BETWEEN 15 AND 480),  -- groups store start times only
   timezone                  TEXT         NOT NULL DEFAULT 'America/Los_Angeles',
@@ -99,7 +101,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_reminder_log (
   student_id           BIGINT       NOT NULL,
   group_name           TEXT,
   phone_last4          TEXT,
-  trigger_type         TEXT         NOT NULL CHECK (trigger_type IN ('auto','manual','bulk','test','cancel')),
+  trigger_type         TEXT         NOT NULL CHECK (trigger_type IN ('auto','manual','bulk','test','cancel','start')),
   status               TEXT         NOT NULL CHECK (status IN ('pending','sent','delivered','read','failed','dry_run','skipped')),
   amount               NUMERIC(10,2),
   unpaid_dates         DATE[],

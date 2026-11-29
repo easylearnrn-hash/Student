@@ -6450,7 +6450,7 @@
       try {
         const { data: groups, error } = await supabaseClient
           .from('groups')
-          .select('group_name, schedule')
+          .select('group_name, schedule, one_time_schedules')
           .eq('active', true)
           .order('group_name');
         if (error) throw error;
@@ -6462,8 +6462,8 @@
               `<option value="${g.group_name}">Group ${g.group_name} · ${g.schedule}</option>`
             ).join('');
 
-        // Auto-select group whose schedule matches today's day & current time (±90 min window)
-        const matched = detectCurrentClassGroup(_startClassGroups);
+        // Preselect the group of the class the navbar countdown points at (Los Angeles time, cancelled classes skipped)
+        const matched = await findStartClassGroup(_startClassGroups);
         if (matched) {
           select.value = matched;
           updateStartClassRecipientCount();
@@ -6476,41 +6476,63 @@
       select.onchange = updateStartClassRecipientCount;
     }
 
-    function detectCurrentClassGroup(groups) {
-      const FULL_DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-      const DAY_NORM = {
-        sun:'Sunday', sunday:'Sunday',
-        mon:'Monday', monday:'Monday',
-        tue:'Tuesday', tues:'Tuesday', tuesday:'Tuesday',
-        wed:'Wednesday', weds:'Wednesday', wednesday:'Wednesday',
-        thu:'Thursday', thur:'Thursday', thurs:'Thursday', thursday:'Thursday',
-        fri:'Friday', friday:'Friday',
-        sat:'Saturday', saturday:'Saturday',
+    // Group of the class the navbar countdown shows: the next class in Los Angeles time (recurring and one-time, cancelled
+    // classes skipped). A class that began within the last 90 minutes still counts, so pressing Start a Class just after
+    // the start time picks the class that is running.
+    async function findStartClassGroup(groups) {
+      const DAY_NORM = { sun:0, sunday:0, mon:1, monday:1, tue:2, tues:2, tuesday:2, wed:3, weds:3, wednesday:3,
+                         thu:4, thur:4, thurs:4, thursday:4, fri:5, friday:5, sat:6, saturday:6 };
+      const toSeconds = (timeStr) => {
+        const m = String(timeStr || '').match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+        if (!m) return null;
+        let h = parseInt(m[1], 10);
+        const per = m[3].toUpperCase();
+        if (per === 'PM' && h !== 12) h += 12;
+        if (per === 'AM' && h === 12) h = 0;
+        return h * 3600 + parseInt(m[2], 10) * 60;
       };
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+      }).formatToParts(new Date());
+      const get = (t) => Number(parts.find(p => p.type === t).value);
+      const nowSec = get('hour') * 3600 + get('minute') * 60 + get('second');
+      const todayUtc = Date.UTC(get('year'), get('month') - 1, get('day'));
 
-      const now = new Date();
-      const todayFull = FULL_DAYS[now.getDay()];
-      const nowMinutes = now.getHours() * 60 + now.getMinutes();
+      const dates = [];
+      for (let i = 0; i <= 7; i++) dates.push(new Date(todayUtc + i * 86400000).toISOString().slice(0, 10));
 
-      for (const g of groups) {
-        if (!g.schedule) continue;
-        const parts = g.schedule.replace(/\s*;\s*/g, ',').split(',').map(s => s.trim()).filter(Boolean);
-        for (const part of parts) {
-          // Handles: "Mon 8:00 PM", "Monday 8:00 PM", "Friday: 8:00 AM", etc.
-          const m = part.match(/^([A-Za-z]+):?\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-          if (!m) continue;
-          const fullDay = DAY_NORM[m[1].toLowerCase().replace(/[^a-z]/g, '')];
-          if (!fullDay || fullDay !== todayFull) continue;
-          let hours = parseInt(m[2], 10);
-          const mins = parseInt(m[3], 10);
-          const period = m[4].toUpperCase();
-          if (period === 'PM' && hours !== 12) hours += 12;
-          if (period === 'AM' && hours === 12) hours = 0;
-          const classMinutes = hours * 60 + mins;
-          if (Math.abs(nowMinutes - classMinutes) <= 90) return g.group_name;
+      const skipped = new Set();
+      try {
+        const { data } = await supabaseClient.from('skipped_classes').select('group_name, class_date').in('class_date', dates);
+        (data || []).forEach(r => skipped.add(`${String(r.group_name).toUpperCase().replace(/^GROUP\s*/i, '')}|${String(r.class_date).split('T')[0]}`));
+      } catch (_) { /* a failed skip lookup only means a cancelled class might be offered */ }
+
+      let best = null;
+      for (let i = 0; i <= 7; i++) {
+        const date = dates[i];
+        const dow = new Date(todayUtc + i * 86400000).getUTCDay();
+        for (const g of groups) {
+          const times = [];
+          String(g.schedule || '').replace(/\s*;\s*/g, ',').split(',').map(x => x.trim()).filter(Boolean).forEach(part => {
+            const m = part.match(/^([A-Za-z\/]+):?\s+(.+)$/);
+            if (!m) return;
+            m[1].split('/').forEach(d => {
+              if (DAY_NORM[d.toLowerCase().replace(/[^a-z]/g, '')] === dow) { const t = toSeconds(m[2]); if (t !== null) times.push(t); }
+            });
+          });
+          (Array.isArray(g.one_time_schedules) ? g.one_time_schedules : []).forEach(ot => {
+            if (ot && String(ot.date || '').split('T')[0] === date) { const t = toSeconds(ot.time); if (t !== null) times.push(t); }
+          });
+          if (skipped.has(`${String(g.group_name).toUpperCase().replace(/^GROUP\s*/i, '')}|${date}`)) continue;
+          for (const t of times) {
+            const diff = i * 86400 + t - nowSec;
+            if (diff < -90 * 60) continue;
+            if (!best || Math.abs(diff) < Math.abs(best.diff)) best = { diff, group: g.group_name };
+          }
         }
       }
-      return null;
+      return best ? best.group : null;
     }
 
     function closeStartClassModal() {
@@ -6873,7 +6895,8 @@
         : '';
       document.getElementById('startClassConfirmInfo').innerHTML =
         `<strong style="color:rgba(196,164,95,0.90);">Group ${groupName}</strong> — ${_startClassStudents.length} recipient${_startClassStudents.length !== 1 ? 's' : ''} will receive this email.<br>
-        <span style="font-size:11px;opacity:0.75;">Subject: <em>Your Class Is Starting Now</em></span>${blockedNote}`;
+        <span style="font-size:11px;opacity:0.75;">Subject: <em>Your Class Is Starting Now</em></span><br>
+        <span style="font-size:11px;opacity:0.75;">📲 The link will also be posted to the Group ${groupName} WhatsApp chat.</span>${blockedNote}`;
 
       document.getElementById('startClassStep1').style.display = 'none';
       document.getElementById('startClassStep2').style.display = 'block';
@@ -6942,10 +6965,39 @@
 
       closeStartClassModal();
 
+      const waNote = await postClassLinkToWhatsApp(_startClassSelectedGroup, _startClassMeetLink);
+
       if (failed === 0) {
-        await customAlert('Class Started!', `Email sent successfully to ${sent} student${sent !== 1 ? 's' : ''} in Group ${_startClassSelectedGroup}.`);
+        await customAlert('Class Started!', `Email sent successfully to ${sent} student${sent !== 1 ? 's' : ''} in Group ${_startClassSelectedGroup}.\n\n${waNote}`);
       } else {
-        await customAlert('Partial Success', `Sent: ${sent} · Failed: ${failed}. Please retry for any failed recipients.`);
+        await customAlert('Partial Success', `Sent: ${sent} · Failed: ${failed}. Please retry for any failed recipients.\n\n${waNote}`);
+      }
+    }
+
+    // Posts the Meet link to the group's WhatsApp chat. A WhatsApp problem never affects the emails, so it only returns a status line.
+    async function postClassLinkToWhatsApp(groupName, meetLink) {
+      try {
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session) throw new Error('not signed in');
+        const res = await fetch(`${SUPABASE_URL}/functions/v1/whatsapp-reminders`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
+          body: JSON.stringify({ action: 'notify_class_started', group_name: groupName, meet_link: meetLink })
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+        const why = {
+          disabled: 'class-link notices are switched off in WhatsApp Automation',
+          no_chat: `no WhatsApp chat is set for Group ${groupName} (WhatsApp Automation → Message)`,
+          already_sent: 'this link was already posted to the group today'
+        };
+        if (out.status === 'sent') return `📲 Link also posted to the Group ${groupName} WhatsApp chat.`;
+        if (out.status === 'dry_run') return `🧪 WhatsApp is in test mode: the link was not posted to the Group ${groupName} chat.`;
+        if (out.status === 'failed') return `⚠️ The WhatsApp post to Group ${groupName} failed: ${out.reason || 'unknown error'}. Share the link in the chat manually.`;
+        return `ℹ️ Not posted to WhatsApp — ${why[out.reason] || out.reason}.`;
+      } catch (err) {
+        console.error('WhatsApp class link post failed:', err);
+        return `⚠️ The WhatsApp post to Group ${groupName} failed: ${err.message}. Share the link in the chat manually.`;
       }
     }
     // ============================================================

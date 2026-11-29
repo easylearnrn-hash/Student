@@ -771,6 +771,12 @@ async function actionSaveSettings(body: any, userId: string) {
     patch.message_template = tpl;
   }
   if ('cancel_notify_enabled' in i) patch.cancel_notify_enabled = !!i.cancel_notify_enabled;
+  if ('class_start_notify_enabled' in i) patch.class_start_notify_enabled = !!i.class_start_notify_enabled;
+  if ('class_start_message_template' in i) {
+    const tpl = String(i.class_start_message_template || '');
+    if (!tpl.includes('{{meet_link}}') || tpl.length > 2000) throw new HttpError(400, 'Class-start message must include {{meet_link}} and be under 2000 characters');
+    patch.class_start_message_template = tpl;
+  }
   if ('cancel_message_template' in i) {
     const tpl = String(i.cancel_message_template || '');
     if (!tpl.trim() || tpl.length > 2000) throw new HttpError(400, 'Cancellation message must be 1–2000 characters');
@@ -1004,6 +1010,53 @@ async function actionNotifyClassCancelled(body: any, userId: string) {
   }
 }
 
+async function actionNotifyClassStarted(body: any, userId: string) {
+  const group = String(body.group_name || '').trim();
+  const link = String(body.meet_link || '').trim();
+  if (!group) throw new HttpError(400, 'group_name required');
+  if (link.length > 300 || !/^https:\/\/[^\s]+$/.test(link)) throw new HttpError(400, 'meet_link must be an https link');
+
+  const ctx = await makeCtx();
+  if (!ctx.settings.class_start_notify_enabled) return { status: 'skipped', reason: 'disabled' };
+  const chat = ctx.groupChat.get(group);
+  if (!chat) return { status: 'skipped', reason: 'no_chat' };
+
+  const message = String(ctx.settings.class_start_message_template)
+    .replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k === 'group_name' ? group : k === 'meet_link' ? link : m)).slice(0, 2000);
+
+  // The same link posted twice on the same day for the same group is a duplicate; a different link is a new class.
+  const live = !!ctx.settings.live_mode;
+  const base = `start:${group}:${ctx.today}:${hashStr(link)}`;
+  const key = live ? base : `dry:${base}:${Date.now()}`;
+  const ins = await sb.from('whatsapp_reminder_log').upsert({
+    student_id: 0, group_name: group, trigger_type: 'start', status: live ? 'pending' : 'dry_run', unpaid_dates: [ctx.today],
+    dedupe_key: key, attempts: live ? 1 : 0, sent_by: userId,
+  }, { onConflict: 'dedupe_key', ignoreDuplicates: true }).select('id');
+  if (ins.error) throw new Error(`log insert failed: ${ins.error.message}`);
+  let logId: number | undefined = ins.data?.[0]?.id;
+
+  if (logId === undefined) {
+    const retry = await sb.from('whatsapp_reminder_log')
+      .update({ status: 'pending', attempts: 2, error: null, updated_at: new Date().toISOString() })
+      .eq('dedupe_key', key).eq('status', 'failed').lt('attempts', 3).select('id');
+    if (!retry.data?.length) return { status: 'skipped', reason: 'already_sent' };
+    logId = retry.data[0].id;
+  }
+  if (!live) return { status: 'dry_run', group };
+
+  const finish = (patch: Record<string, unknown>) =>
+    sb.from('whatsapp_reminder_log').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', logId!);
+  try {
+    const res = await ga('sendMessage', { body: { chatId: chat, message } });
+    await finish({ status: 'sent', provider_message_id: res?.idMessage ?? null, error: null });
+    return { status: 'sent', group };
+  } catch (e) {
+    const msg = scrub((e as Error).message);
+    await finish({ status: 'failed', error: msg });
+    return { status: 'failed', reason: msg };
+  }
+}
+
 async function actionHistory(body: any) {
   const limit = Math.min(Math.max(Number(body.limit) || 50, 1), 200);
   const offset = Math.max(Number(body.offset) || 0, 0);
@@ -1023,7 +1076,7 @@ async function actionHistory(body: any) {
   }
   return {
     total: count || 0,
-    rows: (data || []).map((r: any) => ({ ...r, name: r.student_id > 0 ? names.get(Number(r.student_id)) ?? '—' : r.trigger_type === 'cancel' ? 'Class cancellation' : 'Test message', phone_last4: r.phone_last4 ? `••••${r.phone_last4}` : null })),
+    rows: (data || []).map((r: any) => ({ ...r, name: r.student_id > 0 ? names.get(Number(r.student_id)) ?? '—' : r.trigger_type === 'cancel' ? 'Class cancellation' : r.trigger_type === 'start' ? 'Class link posted' : 'Test message', phone_last4: r.phone_last4 ? `••••${r.phone_last4}` : null })),
   };
 }
 
@@ -1078,6 +1131,7 @@ serve(async (req: Request) => {
       case 'send': return json(await actionSend(body, userId));
       case 'test_message': return json(await actionTestMessage(body, userId));
       case 'notify_class_cancelled': return json(await actionNotifyClassCancelled(body, userId));
+      case 'notify_class_started': return json(await actionNotifyClassStarted(body, userId));
       case 'history': return json(await actionHistory(body));
       case 'refresh_delivery': {
         const ctx = await makeCtx();
