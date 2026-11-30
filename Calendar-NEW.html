@@ -1819,6 +1819,10 @@
     let ignoredByDateStudent = new Map(); // Key: "date-studentId", Value: true
       let skippedClassesByDateGroup = new Map(); // Key: "date-groupName", Value: true
       let studentsByGroup = new Map(); // Key: groupName, Value: students[] (precomputed filter)
+      // Enrollment history (student_group_enrollments): lets a student's classes in a group they LEFT stay visible.
+      let enrollmentPeriodsData = []; // raw rows
+      let enrollmentPeriodsByStudent = new Map(); // Key: String(studentId), Value: [{group, slot, start, end}] (LA dates; end null = still enrolled)
+      let formerStudentsByGroup = new Map(); // Key: groupName, Value: students[] with at least one CLOSED period in that group
       
       // ⚡ PERFORMANCE: Payment index for O(1) lookups instead of O(n) scans
       // Structure: paymentIndex[date] = Set(studentIds)
@@ -1918,6 +1922,35 @@
             studentsByGroup.get(secondaryGroupName).push(student);
           }
         });
+
+        // Enrollment history → LA calendar dates, plus the roster of students who LEFT each group
+        enrollmentPeriodsByStudent.clear();
+        formerStudentsByGroup.clear();
+        if (enrollmentPeriodsData.length > 0) {
+          const studentsById = new Map(studentsData.map(s => [String(s.id), s]));
+          enrollmentPeriodsData.forEach(row => {
+            const sid = row.student_id != null ? String(row.student_id) : '';
+            const group = row.group_code ? String(row.group_code).trim() : '';
+            const enrolledAt = row.enrolled_at ? new Date(row.enrolled_at) : null;
+            if (!sid || !group || !enrolledAt || isNaN(enrolledAt.getTime())) return;
+            const endedAt = row.ended_at ? new Date(row.ended_at) : null;
+            if (endedAt && isNaN(endedAt.getTime())) return;
+            const period = {
+              group,
+              slot: row.slot === 'secondary' ? 'secondary' : 'primary',
+              start: laDateFormatter.format(enrolledAt),
+              end: endedAt ? laDateFormatter.format(endedAt) : null
+            };
+            if (!enrollmentPeriodsByStudent.has(sid)) enrollmentPeriodsByStudent.set(sid, []);
+            enrollmentPeriodsByStudent.get(sid).push(period);
+
+            const student = studentsById.get(sid);
+            if (period.end && period.end > period.start && student) {
+              if (!formerStudentsByGroup.has(group)) formerStudentsByGroup.set(group, []);
+              if (!formerStudentsByGroup.get(group).includes(student)) formerStudentsByGroup.get(group).push(student);
+            }
+          });
+        }
         
         // Index absences for O(1) lookup
         absencesByDateStudent.clear();
@@ -1989,18 +2022,30 @@
         });
         
         // Index payment_records table (treat excused as paid)
+        // Groups a student holds / held in the SECONDARY slot (current or past): their tagged payments never mark the main-group class
         const secondaryGroupByStudentId = new Map();
         studentsData.forEach(student => {
           const sg = getSecondaryGroupName(student);
-          if (sg) secondaryGroupByStudentId.set(String(student.id), sg);
+          if (sg) secondaryGroupByStudentId.set(String(student.id), new Set([sg]));
         });
+        enrollmentPeriodsByStudent.forEach((periods, sid) => {
+          periods.forEach(p => {
+            if (p.slot !== 'secondary') return;
+            if (!secondaryGroupByStudentId.has(sid)) secondaryGroupByStudentId.set(sid, new Set());
+            secondaryGroupByStudentId.get(sid).add(p.group);
+          });
+        });
+        const isSecondarySlotTagged = (studentIdStr, classGroup) => {
+          const groups = studentIdStr && classGroup ? secondaryGroupByStudentId.get(String(studentIdStr)) : null;
+          return !!(groups && groups.has(String(classGroup)));
+        };
         paymentRecordsData.forEach(pr => {
           const forClassDates = extractForClassDates(pr, pr.date);
           const isIgnoredRecord = String(pr.status || '').toLowerCase() === 'ignored' || String(pr.payment_method || '').toLowerCase() === 'ignored';
           forClassDates.forEach(dateStr => {
             const normalizedDate = normalizeDateString(dateStr);
             const studentIdStr = pr.student_id ? String(pr.student_id) : '';
-            const isSecondaryTagged = !!(studentIdStr && pr.class_group && secondaryGroupByStudentId.get(studentIdStr) === String(pr.class_group));
+            const isSecondaryTagged = isSecondarySlotTagged(studentIdStr, pr.class_group);
 
             if (isIgnoredRecord && studentIdStr) {
               ignoredByDateStudent.set(`${normalizedDate}-${studentIdStr}`, true);
@@ -2052,7 +2097,7 @@
             paymentIndex.set(normalizedDate, new Set());
           }
           if (cp.student_id) {
-            if (!(cp.class_group && secondaryGroupByStudentId.get(String(cp.student_id)) === String(cp.class_group))) {
+            if (!isSecondarySlotTagged(cp.student_id, cp.class_group)) {
               paymentIndex.get(normalizedDate).add(String(cp.student_id));
             }
             if (cp.class_group) {
@@ -2194,7 +2239,7 @@
         // that differs from the student's home group, so its payment status
         // must be looked up strictly by that group (not the student's home
         // group payment, which would otherwise incorrectly bleed over).
-        const isCrossGroup = !!(groupContext && student && groupContext !== student.group_name);
+        const isCrossGroup = !!(groupContext && student && isCrossGroupClass(student, groupContext, dateStr));
         const cacheKey = isCrossGroup ? `${studentId}-${dateStr}-${groupContext}` : `${studentId}-${dateStr}`;
 
         if (paymentCache.has(cacheKey)) {
@@ -2231,7 +2276,7 @@
               !['manual_enrollment', 'ignored'].includes(String(pr.payment_method || '').toLowerCase()) &&
               extractForClassDates(pr, pr.date).map(normalizeDateString).includes(normalizedDateStr));
             // A recurring secondary group is also paid by other untagged payments for that day (e.g. automated Zelle/Venmo imports)
-            if (!hasPayment && groupContext === getSecondaryGroupName(student)) {
+            if (!hasPayment && isSecondarySlotGroup(student, groupContext)) {
               hasPayment = paymentIndex.has(normalizedDateStr) && paymentIndex.get(normalizedDateStr).has(String(studentId));
             }
           }
@@ -2240,13 +2285,12 @@
         // Check if payment is manual (from payment_records table with payment_method='cash')
         let isManual = false;
         let isCredit = false;
-        const secondaryGroup = student ? getSecondaryGroupName(student) : '';
         if (hasPayment) {
           const manualPayment = paymentRecordsData.find(pr => 
             String(pr.student_id) === String(studentId) && 
             normalizeDateString(pr.date) === normalizedDateStr &&
             pr.payment_method === 'cash' &&
-            (isCrossGroup ? pr.class_group === groupContext : !(secondaryGroup && pr.class_group === secondaryGroup))
+            (isCrossGroup ? pr.class_group === groupContext : !(pr.class_group && isSecondarySlotGroup(student, pr.class_group)))
           );
           isManual = !!manualPayment;
 
@@ -2254,7 +2298,7 @@
             const creditPayment = creditPaymentsData.find(cp =>
               String(cp.student_id) === String(studentId) &&
               normalizeDateString(cp.applied_class_date || cp.class_date) === normalizedDateStr &&
-              (isCrossGroup ? cp.class_group === groupContext : !(secondaryGroup && cp.class_group === secondaryGroup))
+              (isCrossGroup ? cp.class_group === groupContext : !(cp.class_group && isSecondarySlotGroup(student, cp.class_group)))
             );
             isCredit = !!creditPayment;
           }
@@ -2450,6 +2494,24 @@
         }
       }
 
+      // Enrollment history: a failure must never break the page (it then behaves exactly as without history)
+      async function loadEnrollmentPeriods() {
+        try {
+          const { data, error } = await fetchAllRows(() => supabaseClient
+            .from('student_group_enrollments')
+            .select('student_id, group_code, slot, enrolled_at, ended_at')
+            .order('id', { ascending: true }));
+
+          if (error) throw error;
+          enrollmentPeriodsData = data || [];
+          return enrollmentPeriodsData;
+        } catch (error) {
+          console.warn('⚠️ Could not load student group enrollment history:', error);
+          enrollmentPeriodsData = [];
+          return enrollmentPeriodsData;
+        }
+      }
+
       // Load note names for tag autocomplete
       async function loadNoteNames() {
         try {
@@ -2490,6 +2552,7 @@
             loadAbsences(),
             loadSkippedClasses(),
             loadCreditPayments(),
+            loadEnrollmentPeriods(),
             loadNoteNames() // Load note names for tag autocomplete
           ]);
 
@@ -2584,15 +2647,75 @@
         return sg ? `${student.group_name} + ${sg}` : `${student.group_name}`;
       }
 
+      // Closed enrollment period (student_group_enrollments) of `groupName` that covers dateStr, or null.
+      // A student was a member through a closed period iff LA(enrolled_at) <= date < LA(ended_at).
+      function getClosedPeriodForDate(studentId, groupName, dateStr) {
+        if (enrollmentPeriodsByStudent.size === 0 || !groupName || !dateStr) return null;
+        const periods = enrollmentPeriodsByStudent.get(String(studentId));
+        if (!periods) return null;
+        const d = normalizeDateString(dateStr);
+        return periods.find(p => p.end && p.group === groupName && p.start <= d && d < p.end) || null;
+      }
+
+      function studentHasClosedPeriods(student) {
+        const periods = student ? enrollmentPeriodsByStudent.get(String(student.id)) : null;
+        return !!periods && periods.some(p => p.end && p.end > p.start);
+      }
+
+      // True when the group is (or ever was) one of the student's SECONDARY-slot groups.
+      function isSecondarySlotGroup(student, groupName) {
+        if (!student || !groupName) return false;
+        if (getSecondaryGroupName(student) === groupName) return true;
+        const periods = enrollmentPeriodsByStudent.get(String(student.id));
+        return !!periods && periods.some(p => p.slot === 'secondary' && p.group === groupName);
+      }
+
+      // True when the group is the student's current secondary group or appears in their enrollment history.
+      function studentEverInGroup(student, groupName) {
+        if (!student || !groupName) return false;
+        if (getSecondaryGroupName(student) === groupName) return true;
+        const periods = enrollmentPeriodsByStudent.get(String(student.id));
+        return !!periods && periods.some(p => p.group === groupName);
+      }
+
+      // Does a class of `groupName` on dateStr use a class_group-tagged payment identity for this student?
+      // A group the student has LEFT follows the slot of the period covering that date:
+      // 'primary' → untagged payments, 'secondary' → tagged with the group code.
+      function isCrossGroupClass(student, groupName, dateStr) {
+        if (!student || !groupName) return false;
+        const closed = getClosedPeriodForDate(student.id, groupName, dateStr);
+        if (closed) return closed.slot !== 'primary';
+        return groupName !== student.group_name;
+      }
+
+      // Enrollment day of the current (open) period when the student got it by moving on from an earlier
+      // period of the same slot; classes before that day belong to the group they left. Otherwise null.
+      function getOpenPeriodFloor(student, groupName) {
+        if (enrollmentPeriodsByStudent.size === 0) return null;
+        const periods = enrollmentPeriodsByStudent.get(String(student.id));
+        if (!periods) return null;
+        const open = periods.find(p => !p.end && p.group === groupName);
+        if (!open) return null;
+        return periods.some(p => p.end && p.slot === open.slot && p.end <= open.start) ? open.start : null;
+      }
+
       // Date (YYYY-MM-DD) from which classes of `groupName` count for this student.
       // Secondary-group classes start at secondary_group_since, else start_date, else created_at.
-      function getStudentStartStrForGroup(student, groupName) {
+      // With dateStr: a past period of that group covering the date starts at its enrollment day.
+      function getStudentStartStrForGroup(student, groupName, dateStr) {
+        const closed = dateStr ? getClosedPeriodForDate(student.id, groupName, dateStr) : null;
+        if (closed) return closed.start;
+        let startStr = null;
         if (groupName && getSecondaryGroupName(student) === groupName && student.secondary_group_since) {
-          return String(student.secondary_group_since).split('T')[0];
+          startStr = String(student.secondary_group_since).split('T')[0];
+        } else if (student.start_date) {
+          startStr = student.start_date.split('T')[0];
+        } else if (student.created_at) {
+          startStr = new Date(student.created_at).toISOString().split('T')[0];
         }
-        if (student.start_date) return student.start_date.split('T')[0];
-        if (student.created_at) return new Date(student.created_at).toISOString().split('T')[0];
-        return null;
+        const floor = getOpenPeriodFloor(student, groupName);
+        if (floor && (!startStr || floor > startStr)) startStr = floor;
+        return startStr;
       }
 
       // A student can have an occurrence in a given group on a given date either
@@ -2600,9 +2723,11 @@
       // ("Add Student") to that group's class that day — these are NOT mutually
       // exclusive (e.g. a student attends their own group's class AND is added
       // to a different group's one-time class on the same day).
+      // A group the student has LEFT still counts on the dates their closed period covered.
       function studentHasOccurrenceInGroup(student, dateStr, group) {
         if (student.group_name === group.group_name) return true;
         if (getSecondaryGroupName(student) === group.group_name) return true;
+        if (getClosedPeriodForDate(student.id, group.group_name, dateStr)) return true;
         const key = `${student.id}-${dateStr}`;
         return manualEnrollments.has(key) && manualEnrollmentGroup.get(key) === group.group_name;
       }
@@ -2813,7 +2938,7 @@
               studentsData.forEach(student => {
                 if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
                   // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
+                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
                   if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                     return; // Skip this student for dates before creation
                   }
@@ -2898,17 +3023,21 @@
             const groupStudents = (studentsByGroup.get(group.group_name) || [])
               .filter(s => isStudentActiveOnDate(s, dateStr));
 
+            // Students who LEFT this group but were members on this date (closed enrollment period)
+            const formerGroupStudents = (formerStudentsByGroup.get(group.group_name) || [])
+              .filter(s => !groupStudents.includes(s) && getClosedPeriodForDate(s.id, group.group_name, dateStr) && isStudentActiveOnDate(s, dateStr));
+
             // Include any students manually added to THIS group's date, even when
-            // their own profile group differs.
+            // their own profile group differs. (A student already listed above is never shown twice.)
             const crossGroupForThisGroup = crossGroupEnrollees
-              .filter(s => manualEnrollmentGroup.get(`${s.id}-${dateStr}`) === group.group_name && isStudentActiveOnDate(s, dateStr) && !groupStudents.includes(s));
+              .filter(s => manualEnrollmentGroup.get(`${s.id}-${dateStr}`) === group.group_name && isStudentActiveOnDate(s, dateStr) && !groupStudents.includes(s) && !formerGroupStudents.includes(s));
 
             // Add a dot for each active student in the scheduled class
-            [...groupStudents, ...crossGroupForThisGroup].forEach(student => {
+            [...groupStudents, ...formerGroupStudents, ...crossGroupForThisGroup].forEach(student => {
               if (isFreeMarkedStudent(student)) return;
 
               // IMPORTANT: Only show classes after student's creation date
-              let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
+              let studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
               if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                 return; // Skip this student for dates before creation
               }
@@ -3102,7 +3231,7 @@
               studentsData.forEach(student => {
                 if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
                   // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
+                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
                   if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                     return; // Skip this student for dates before creation
                   }
@@ -3176,7 +3305,7 @@
         
         studentsData.forEach(student => {
           // Same date-aware rule as the dots: a student paused later still belongs to earlier days.
-          if (!student.group_name || !isStudentActiveOnDate(student, dateStr)) return;
+          if ((!student.group_name && !studentHasClosedPeriods(student)) || !isStudentActiveOnDate(student, dateStr)) return;
           if (isFreeMarkedStudent(student)) return;
 
           const enrollKey = `${student.id}-${dateStr}`;
@@ -3207,10 +3336,21 @@
             }
           }
 
+          // Groups the student has LEFT but was a member of on this date (closed enrollment period); a manual
+          // add for the same group (kept-debt row) is already listed above, so never add a second occurrence.
+          (enrollmentPeriodsByStudent.get(String(student.id)) || []).forEach(p => {
+            if (!p.end || !(p.start <= dateStr && dateStr < p.end)) return;
+            if (occurrences.some(o => o.group.group_name === p.group)) return;
+            const formerGroup = groupsData.find(g => g.group_name === p.group);
+            if (formerGroup && isScheduledClassDate(dateStr, formerGroup)) {
+              occurrences.push({ group: formerGroup, isManualHere: false });
+            }
+          });
+
           occurrences.forEach(({ group, isManualHere }) => {
             // IMPORTANT: Only show classes after the student's start (start_date, else creation date), same as the dots
             // (unless admin manually enrolled them via "Add Student to Class")
-            const studentStartStr = getStudentStartStrForGroup(student, group.group_name);
+            const studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
             if (studentStartStr && dateStr < studentStartStr && !isManualHere) {
               return;
             }
@@ -4475,7 +4615,7 @@
           }
           // Only a genuine cross-group one-time class needs its own class_group tag;
           // a student's normal home-group class stays untagged (null) as before.
-          const isCrossGroup = !!(groupName && groupName !== student.group_name);
+          const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
 
           const confirmed = await showConfirmDialog(
             'Excuse Payment?',
@@ -4675,7 +4815,7 @@
             return;
           }
           // Same rule as markExcused: only a class of another group (e.g. the second group) is tagged with class_group
-          const isCrossGroup = !!(groupName && groupName !== student.group_name);
+          const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
           const confirmed = await showConfirmDialog(
             'Unexcuse Payment?',
             `
@@ -4792,7 +4932,13 @@
           // are not expected to be paid — matches student-portal's calculateUnpaidFromSchedule.
           if (!isStudentActiveOnDate(student, dateStr)) continue;
 
-          const paymentInfo = hasPaymentCached(student.id, dateStr, student, isSecondary ? secondaryGroupName : undefined);
+          // A class that only exists because the student was added to ANOTHER group's class (this includes the debt
+          // kept when a student leaves a group) is paid by a payment tagged with that group.
+          const addedToGroup = hasEnroll ? manualEnrollmentGroup.get(enrollKey) : null;
+          const paymentGroup = isSecondary
+            ? secondaryGroupName
+            : (addedToGroup && addedToGroup !== group.group_name && !isWeeklyClass && !isOneTimeClass ? addedToGroup : undefined);
+          const paymentInfo = hasPaymentCached(student.id, dateStr, student, paymentGroup);
           const hasAbsence = isAbsentCached(dateStr, student.id);
           // Ignored dates (admin clicked "Ignore" on that class) are excluded from debt
           if (!paymentInfo.hasPayment && !hasAbsence && !isIgnoredCached(dateStr, student.id)) {
@@ -5273,7 +5419,7 @@
         // student shows up under that group's tab in the day modal, even when it
         // differs from their own profile group_name. `class_group` tags this row
         // so any later payment action on it stays scoped to this group.
-        const isCrossGroup = !!(groupName && groupName !== student.group_name);
+        const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
         const { error } = await supabaseClient
           .from('payment_records')
           .insert([{
@@ -5315,7 +5461,7 @@
           }
           // Only a genuine cross-group one-time class needs its own class_group tag;
           // a student's normal home-group class stays untagged (null) as before.
-          const isCrossGroup = !!(groupName && groupName !== student.group_name);
+          const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
 
           // Show custom input dialog
           const amount = await showInputDialog(
@@ -5399,7 +5545,7 @@
 
           // Auto-send payment receipt (fire-and-forget — never blocks UI)
           if (insertedData && insertedData[0]) {
-            sendPaymentReceiptEmail(student, dateStr, paymentAmount, insertedData[0].id, getSecondaryGroupName(student) === groupName ? groupName : undefined).catch(() => {});
+            sendPaymentReceiptEmail(student, dateStr, paymentAmount, insertedData[0].id, studentEverInGroup(student, groupName) && groupName !== student.group_name ? groupName : undefined).catch(() => {});
           }
         } catch (err) {
           console.error('❌ Error marking paid:', err);
@@ -5419,8 +5565,7 @@
 
           const normalizedDate = normalizeDateString(dateStr);
           const student = studentsData.find(s => s.id === studentId);
-          const isCrossGroup = !!(groupName && student && groupName !== student.group_name);
-          const secondaryGroupName = student ? getSecondaryGroupName(student) : '';
+          const isCrossGroup = !!(groupName && student && isCrossGroupClass(student, groupName, dateStr));
 
           // Find the cash payment record to delete (scoped to this group when
           // the class is a cross-group one-time occurrence)
@@ -5428,7 +5573,7 @@
             String(pr.student_id) === String(studentId) &&
             normalizeDateString(pr.date) === normalizedDate &&
             pr.payment_method === 'cash' &&
-            (isCrossGroup ? pr.class_group === groupName : !(secondaryGroupName && pr.class_group === secondaryGroupName))
+            (isCrossGroup ? pr.class_group === groupName : !(pr.class_group && isSecondarySlotGroup(student, pr.class_group)))
           );
 
           if (!record) {
@@ -5479,8 +5624,7 @@
           const normalizedDate = normalizeDateString(dateStr);
           const student = studentsData.find(s => s.id === studentId);
           if (!student) return;
-          const isCrossGroup = !!(groupName && groupName !== student.group_name);
-          const secondaryGroupName = getSecondaryGroupName(student);
+          const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
 
           const confirmed = await showConfirmDialog(
             'Undo Credit Payment',
@@ -5493,7 +5637,7 @@
           const record = creditPaymentsData.find(cp =>
             String(cp.student_id) === String(studentId) &&
             normalizeDateString(cp.applied_class_date || cp.class_date) === normalizedDate &&
-            (isCrossGroup ? cp.class_group === groupName : !(secondaryGroupName && cp.class_group === secondaryGroupName))
+            (isCrossGroup ? cp.class_group === groupName : !(cp.class_group && isSecondarySlotGroup(student, cp.class_group)))
           );
 
           if (!record) {
@@ -5556,7 +5700,7 @@
           }
           // Only a genuine cross-group one-time class needs its own class_group tag;
           // a student's normal home-group class stays untagged (null) as before.
-          const isCrossGroup = !!(groupName && groupName !== student.group_name);
+          const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
 
           const currentBalance = parseFloat(student.balance || 0);
           
@@ -5756,7 +5900,7 @@
       function findMovableSources(student, groupName, dateStr) {
         const sid = String(student.id);
         // For the secondary group only payments that count for it (same rules as hasPaymentCached) are movable
-        const isSecondary = getSecondaryGroupName(student) === groupName;
+        const isSecondary = isCrossGroupClass(student, groupName, dateStr);
         const homeMeets = isSecondary ? homeGroupMeetsOnDate(student, dateStr) : false;
         const sources = [];
         paymentRecordsData.forEach(pr => {
@@ -5809,7 +5953,7 @@
           if (!isStudentActiveOnDate(student, d)) continue;
           if (isAbsentCached(d, student.id) || isIgnoredCached(d, student.id)) continue;
           if (usedTargets.has(d)) continue;
-          if (hasPaymentCached(student.id, d, student, getSecondaryGroupName(student) === groupName ? groupName : undefined).hasPayment) continue;
+          if (hasPaymentCached(student.id, d, student, isCrossGroupClass(student, groupName, d) ? groupName : undefined).hasPayment) continue;
           return d;
         }
         return null;
@@ -6554,7 +6698,8 @@
                 if (unpaidDates.includes(d)) return;
                 // Adds made to the secondary group are handled by the secondary pass below
                 if (secondaryGroupName && manualEnrollmentGroup.get(key) === secondaryGroupName) return;
-                const paymentInfo = hasPaymentCached(student.id, d, student);
+                const addedToGroup = manualEnrollmentGroup.get(key);
+                const paymentInfo = hasPaymentCached(student.id, d, student, addedToGroup && addedToGroup !== student.group_name ? addedToGroup : undefined);
                 const isAbsent = isAbsentCached(d, student.id);
                 if (!paymentInfo.hasPayment && !isAbsent) {
                   unpaidDates.push(d);
@@ -8026,7 +8171,7 @@
                 }
                 if (pr.student_id) {
                   const prStudent = studentsData.find(s => String(s.id) === String(pr.student_id));
-                  const isSecondaryTagged = !!(pr.class_group && prStudent && getSecondaryGroupName(prStudent) === String(pr.class_group));
+                  const isSecondaryTagged = !!(pr.class_group && prStudent && isSecondarySlotGroup(prStudent, String(pr.class_group)));
                   if (!isSecondaryTagged) {
                     paymentIndex.get(normalizedDate).add(String(pr.student_id));
                   }
