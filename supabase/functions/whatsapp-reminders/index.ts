@@ -38,6 +38,7 @@ import {
   computeOutstanding,
   type Dataset,
   type Index,
+  isFreeStudent,
   oneTimeDatesOf,
   parseScheduleString,
   parseTimeToMinutes,
@@ -332,7 +333,10 @@ function evaluate(ctx: Ctx, ix: Index, student: any): Evaluation {
   let outstanding = false;
 
   // Anyone who owes money is reminded whatever their status (paused / graduated / hidden); only free students are exempt.
-  if (sb0 && sb0 !== 'paused') {
+  // Checked first: statusBlock reports 'paused' before 'free', so a paused free student would otherwise slip through.
+  if (isFreeStudent(student)) {
+    blocks.push('free');
+  } else if (sb0 && sb0 !== 'paused') {
     blocks.push(sb0);
   } else if (unpaidDates.length === 0) {
     blocks.push('no_unpaid');
