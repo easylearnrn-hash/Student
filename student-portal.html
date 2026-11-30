@@ -6455,6 +6455,8 @@
     // These cover ALL payment sources (payment_records, Zelle, credits) without a schedule floor.
     let currentStudentPaidDates = new Set();
     let currentStudentAbsentDates = new Set();
+    // Dates paid for the student's SECONDARY group (class_group = secondary code). Empty for single-group students.
+    let currentStudentSecondaryPaidDates = new Set();
     const FREE_STUDENT_MARKER = '[ARNOMA_FREE_STUDENT]';
 
     function isFreeStudent(student) {
@@ -7436,6 +7438,20 @@
       debugDebug('🎯 Student group:', { raw: rawGroup, normalized: normalized });
       return normalized;
     }
+
+    // Secondary group code (e.g. "C"), or '' when the student has none / it equals the primary group.
+    function getStudentSecondaryGroup(student) {
+      if (!student) return '';
+      const secondary = canonicalizeGroupCode(student.secondary_group_name);
+      if (!secondary) return '';
+      const primary = canonicalizeGroupCode(student.group_name || student.group_letter || student.group || '');
+      return secondary === primary ? '' : secondary;
+    }
+
+    // All group codes of the student: [primary, secondary] (canonical, deduped, no empties).
+    function getStudentGroupCodes(student) {
+      return [getStudentGroup(student), getStudentSecondaryGroup(student)].filter(Boolean);
+    }
     
     // Get group schedule from Supabase (with caching for performance)
     async function getGroupSchedule(groupName) {
@@ -7519,7 +7535,8 @@
         
         // Cache the result (in-memory + localStorage for next page load)
         setCachedData(cacheKey, scheduleData);
-        if (currentEmail) {
+        // Only the primary group's schedule is persisted for the instant-load seed
+        if (currentEmail && (!currentStudent || normalizedGroup === getStudentGroup(currentStudent))) {
           swrSave(currentEmail, 'schedule', { ...scheduleData, _cacheGroup: normalizedGroup });
         }
         
@@ -7786,7 +7803,9 @@
     
     // Load schedule change announcements
     async function loadChangeNotes(groupName) {
-      if (!groupName || !supabaseClient) {
+      // Accepts a single group or an array of the student's groups (primary + secondary)
+      const groupNames = (Array.isArray(groupName) ? groupName : [groupName]).filter(Boolean);
+      if (groupNames.length === 0 || !supabaseClient) {
         const feed = document.getElementById('announcementsFeed');
         if (feed) {
           feed.innerHTML = '<div class="announcement-empty">No announcements at this time.</div>';
@@ -7795,8 +7814,8 @@
       }
       
       // Normalize group to single letter (A-F)
-      const normalizedGroup = groupName.toString().trim().replace(/group\s*/i, '').toUpperCase().charAt(0);
-      if (DEBUG_MODE) debugLog('📢 Loading announcements for Group:', normalizedGroup);
+      const normalizedGroups = groupNames.map(g => g.toString().trim().replace(/group\s*/i, '').toUpperCase().charAt(0));
+      if (DEBUG_MODE) debugLog('📢 Loading announcements for Group(s):', normalizedGroups);
       
       try {
         // Fetch both schedule changes AND note announcements
@@ -7804,13 +7823,13 @@
           supabaseClient
             .from('schedule_changes')
             .select('*')
-            .eq('group_name', groupName)
+            .in('group_name', groupNames)
             .order('created_at', { ascending: false })
             .limit(10),
           supabaseClient
             .from('note_assignments')
             .select('id, class_date, template_id')
-            .eq('group_id', normalizedGroup)
+            .in('group_id', normalizedGroups)
             .eq('is_open', true)
             .is('deleted_at', null) // FIX: Use deleted_at column
             .order('class_date', { ascending: false })
@@ -8581,8 +8600,9 @@
         }
 
         const homeGroup = canonicalizeGroupCode(currentStudent.group_name || currentStudent.group_letter || currentStudent.group || '');
+        const secondaryGroup = getStudentSecondaryGroup(currentStudent);
         const manualGroupsToday = await getManualEnrollmentGroupsForToday(currentStudent);
-        const orderedGroups = Array.from(new Set([...manualGroupsToday, homeGroup].filter(Boolean)));
+        const orderedGroups = Array.from(new Set([...manualGroupsToday, homeGroup, secondaryGroup].filter(Boolean)));
         if (orderedGroups.length === 0) {
           hideLiveButtons();
           return;
@@ -8647,7 +8667,8 @@
         }
 
         const isManualGroupOverride = selected.group && homeGroup && selected.group !== homeGroup;
-        const joinLabel = isManualGroupOverride
+        // Two-group students always see which group's class they are joining
+        const joinLabel = (isManualGroupOverride || (secondaryGroup && selected.group))
           ? `${selected.title} — Group ${selected.group} Join Now`
           : `${selected.title} — Join Now`;
 
@@ -8949,7 +8970,7 @@
         // Even on cache hit, ensure the full paid/absent sets are populated.
         // They may still be empty if the earlier call short-circuited before reaching
         // calculateUnpaidFromSchedule (e.g. no schedule data at that time).
-        if (currentStudentPaidDates.size === 0) {
+        if (currentStudentPaidDates.size === 0 || (getStudentSecondaryGroup(student) && currentStudentSecondaryPaidDates.size === 0)) {
           try {
             let sd = currentGroupScheduleData;
             if (!sd || !sd.schedule) {
@@ -8962,6 +8983,7 @@
             const sr = await calculateUnpaidFromSchedule(student, [], sd || {});
             currentStudentPaidDates   = sr.paidDates   || new Set();
             currentStudentAbsentDates = sr.absentDates || new Set();
+            currentStudentSecondaryPaidDates = sr.secondaryPaidDates || new Set();
           } catch (_) { /* non-fatal — unlock logic falls back to buildPaidDatesSet */ }
         }
         return cached;
@@ -8986,6 +9008,7 @@
         // Expose full paid/absent sets for note unlock logic (covers ALL payment sources).
         currentStudentPaidDates   = paidDates;
         currentStudentAbsentDates = absentDates;
+        currentStudentSecondaryPaidDates = scheduleResult.secondaryPaidDates || new Set();
         const pricePerClass  = parseFloat(student.price_per_class) || 0;
 
         const payments = [];
@@ -9065,13 +9088,20 @@
         student && student.id,
         groupScheduleData && groupScheduleData.schedule,
         JSON.stringify((groupScheduleData && groupScheduleData.one_time_schedules) || [])
-      ].join('|');
+      ];
+      // The secondary group's schedule is fetched inside the impl; key on what is already cached for it
+      const _secCode = getStudentSecondaryGroup(student);
+      if (_secCode) {
+        const _secCached = getCachedData(`group-schedule-${_secCode}`);
+        key.push(_secCode, student.secondary_group_since || '', _secCached && _secCached.schedule, JSON.stringify((_secCached && _secCached.one_time_schedules) || []));
+      }
+      const cacheKey = key.join('|');
       const now = Date.now();
-      if (!opts.fresh && _unpaidCalcCache.promise && _unpaidCalcCache.key === key && now - _unpaidCalcCache.at < 8000) {
+      if (!opts.fresh && _unpaidCalcCache.promise && _unpaidCalcCache.key === cacheKey && now - _unpaidCalcCache.at < 8000) {
         return _unpaidCalcCache.promise;
       }
       const promise = _calculateUnpaidFromScheduleImpl(student, payments, groupScheduleData);
-      _unpaidCalcCache.key = key;
+      _unpaidCalcCache.key = cacheKey;
       _unpaidCalcCache.at = now;
       _unpaidCalcCache.promise = promise;
       promise.catch(() => { if (_unpaidCalcCache.promise === promise) _unpaidCalcCache.promise = null; });
@@ -9105,6 +9135,8 @@
       // skipped_classes stores group_name as the bare letter (e.g. "F"), matching
       // what Calendar-NEW inserts via group.group_name — NOT "Group F"
       const groupNameForQuery = normalizedGroup || null;
+      // Second group (null for single-group students → every secondary branch below is skipped)
+      const secondaryGroup = getStudentSecondaryGroup(student);
 
       // ── Parallel DB fetches ──────────────────────────────────────────────────
       const aliasesRaw = student.aliases;
@@ -9128,7 +9160,7 @@
         ? names.map(n => `,payer_name.ilike.%${n}%,resolved_student_name.ilike.%${n}%`).join('')
         : '';
 
-      const [absencesResult, paymentRecordsResult, creditResult, skippedResult, zelleResult, visibilityResult, manualEnrollResult] = await Promise.all([
+      const [absencesResult, paymentRecordsResult, creditResult, skippedResult, zelleResult, visibilityResult, manualEnrollResult, secondarySkippedResult, secondaryScheduleResult] = await Promise.all([
         Promise.resolve(
           supabaseClient.from('student_absences').select('class_date').eq('student_id', student.id)
         ).catch(() => ({ data: null, error: true })),
@@ -9137,7 +9169,7 @@
           supabaseClient.from('payment_records').select('*').eq('student_id', student.id).in('status', ['paid', 'excused', 'ignored', 'absent'])
         ).catch(() => ({ data: null, error: true })),
         Promise.resolve(
-          supabaseClient.from('credit_payments').select('class_date, applied_class_date, amount').eq('student_id', student.id)
+          supabaseClient.from('credit_payments').select(secondaryGroup ? '*' : 'class_date, applied_class_date, amount').eq('student_id', student.id)
         ).catch(() => ({ data: null, error: true })),
         groupNameForQuery
           ? Promise.resolve(
@@ -9163,13 +9195,24 @@
         // `notes` carries the target group for cross-group one-time adds (Calendar-NEW convention).
         Promise.resolve(
           supabaseClient.from('payment_records').select('date, payment_method, status, amount, notes').eq('student_id', student.id)
-        ).catch(() => ({ data: [], error: null }))
+        ).catch(() => ({ data: [], error: null })),
+        // Secondary group: its own skipped (cancelled) classes and its schedule — kept separate from the primary group's
+        secondaryGroup
+          ? Promise.resolve(
+              supabaseClient.from('skipped_classes').select('class_date').eq('group_name', secondaryGroup)
+            ).catch(() => ({ data: [], error: null }))
+          : Promise.resolve({ data: [], error: null }),
+        secondaryGroup
+          ? Promise.resolve(getGroupSchedule(secondaryGroup)).catch(() => null)
+          : Promise.resolve(null)
       ]);
 
       const prRecords  = (!paymentRecordsResult.error && paymentRecordsResult.data) ? paymentRecordsResult.data : [];
       const absences   = (!absencesResult.error    && absencesResult.data)   ? absencesResult.data  : [];
       const credits    = (!creditResult.error       && creditResult.data)     ? creditResult.data    : [];
       const skipped    = (!skippedResult.error      && skippedResult.data)    ? skippedResult.data   : [];
+      const secondarySkipped = (!secondarySkippedResult.error && secondarySkippedResult.data) ? secondarySkippedResult.data : [];
+      const secondaryScheduleData = secondaryScheduleResult || null;
       const zelleRaw   = (!zelleResult.error        && zelleResult.data)      ? zelleResult.data     : [];
       const visibilityRows = (!visibilityResult.error && visibilityResult.data) ? visibilityResult.data : [];
       const manualEnrollRows = (!manualEnrollResult.error && manualEnrollResult.data) ? manualEnrollResult.data : [];
@@ -9260,11 +9303,29 @@
   //    + from credit_payments.applied_class_date
   const paidDates = new Set();
 
+      // Secondary-group payment lookups (stay empty for single-group students)
+      const secondaryPaidDates = new Set();         // dates with a class_group = secondary payment (payment_records / credit_payments)
+      const secondaryIgnoredDates = new Set();
+      const secondaryPaymentMethodByDate = new Map();
+      const secondaryPartialCreditByDate = new Map();
+
       // From payment_records (non-absent only)
       const ignoredDates = new Set();
 
       prRecords.forEach(pr => {
         if (pr.status === 'absent') return;
+        // Secondary-group rows pay ONLY the secondary class — never the home-group class on the same date.
+        if (secondaryGroup && canonicalizeGroupCode(pr.class_group) === secondaryGroup) {
+          const secResolved = extractForClassDates(pr, (pr.date || '').split('T')[0]);
+          const secIgnoredRecord = String(pr.status || '').toLowerCase() === 'ignored' || String(pr.payment_method || '').toLowerCase() === 'ignored';
+          secResolved.forEach(d => {
+            if (!d) return;
+            if (secIgnoredRecord) { secondaryIgnoredDates.add(d); return; }
+            secondaryPaidDates.add(d);
+            if (!secondaryPaymentMethodByDate.has(d)) secondaryPaymentMethodByDate.set(d, String(pr.payment_method || '').toLowerCase());
+          });
+          return;
+        }
         // Cross-group-tagged rows belong to a DIFFERENT group's one-time class — they must
         // NOT also mark the student's own home-group class as paid on a coincidental same date.
         // (Mirrors crossGroupClasses below, which looks these up separately by class_group.)
@@ -9304,6 +9365,15 @@
         const d = ((cp.applied_class_date || cp.class_date) || '').split('T')[0];
         if (!d) return;
         const amt = (cp.amount === null || cp.amount === undefined) ? pricePerClass : (parseFloat(cp.amount) || 0);
+        if (secondaryGroup && canonicalizeGroupCode(cp.class_group) === secondaryGroup) {
+          if (amt >= pricePerClass) {
+            secondaryPaidDates.add(d);
+            if (!secondaryPaymentMethodByDate.has(d)) secondaryPaymentMethodByDate.set(d, 'credit');
+          } else if (amt > 0) {
+            secondaryPartialCreditByDate.set(d, (secondaryPartialCreditByDate.get(d) || 0) + amt);
+          }
+          return;
+        }
         if (amt >= pricePerClass) {
           paidDates.add(d);
         } else if (amt > 0) {
@@ -9313,6 +9383,7 @@
 
       // 4. Skipped class dates
       const skippedDates = new Set(skipped.map(s => (s.class_date || '').split('T')[0]).filter(Boolean));
+      const secondarySkippedDates = new Set(secondarySkipped.map(s => (s.class_date || '').split('T')[0]).filter(Boolean));
 
       // ── Generate scheduled class dates ──────────────────────────────────────
       // Portal floor: only classes from May 1, 2026 onward count toward unpaid debt.
@@ -9348,7 +9419,23 @@
         }
       });
 
-      if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0 && crossGroupManualEnrollments.length === 0) {
+      // Secondary group's recurring days / one-time classes (empty when the student has no second group)
+      const secondaryScheduleStr = (secondaryGroup && secondaryScheduleData && secondaryScheduleData.schedule) ? secondaryScheduleData.schedule : '';
+      const secondaryOneTimeSchedules = (secondaryGroup && Array.isArray(secondaryScheduleData?.one_time_schedules))
+        ? secondaryScheduleData.one_time_schedules
+        : [];
+      const secondaryActiveDays = [];
+      if (secondaryScheduleStr) {
+        ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach(name => {
+          if (secondaryScheduleStr.includes(name)) {
+            const full = fullDayMap[name] || name;
+            if (!secondaryActiveDays.includes(full)) secondaryActiveDays.push(full);
+          }
+        });
+      }
+
+      if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0 && crossGroupManualEnrollments.length === 0
+          && secondaryActiveDays.length === 0 && secondaryOneTimeSchedules.length === 0) {
         return { unpaidAmount: 0, unpaidClasses: [], absentClasses: [], hasSchedule: false };
       }
 
@@ -9513,6 +9600,101 @@
         }
       });
 
+      // ── Secondary group's RECURRING (and one-time) classes — billed separately from the home group,
+      // exactly like the cross-group one-time classes above (own paid/absent/skipped status, class_group = secondary).
+      // Counted on top of — never inside — the home-group loop, so a date with two classes yields two units.
+      let secondaryPaidDatesOut = new Set();
+      if (secondaryGroup) {
+        const primaryMeetsOn = (dateStr) => {
+          const [py, pm, pd] = dateStr.split('-').map(Number);
+          return scheduleActiveDays.includes(daysOfWeek[new Date(py, pm - 1, pd).getDay()])
+            || oneTimeSchedules.some(ot => ot && ot.date && ot.date.substring(0, 10) === dateStr);
+        };
+
+        // Untagged payments only pay a secondary class on a date the home group has no class (same rule as the
+        // cross-group one-time fallback above); they are the only way a payment without class_group can apply.
+        const untaggedPaidDates = new Map(); // date -> payment method
+        prRecords.forEach(pr => {
+          if (pr.class_group) return;
+          const method = String(pr.payment_method || '').toLowerCase();
+          const status = String(pr.status || '').toLowerCase();
+          if (status !== 'paid' && status !== 'excused') return;
+          if (method === 'manual_enrollment' || method === 'ignored') return;
+          extractForClassDates(pr, (pr.date || '').split('T')[0]).forEach(d => { if (d && !untaggedPaidDates.has(d)) untaggedPaidDates.set(d, method); });
+        });
+        zelleMatched.forEach(p => {
+          extractForClassDates(p, null).forEach(d => { if (d && !untaggedPaidDates.has(d)) untaggedPaidDates.set(d, 'zelle'); });
+        });
+        credits.forEach(cp => {
+          if (cp.class_group) return;
+          const d = ((cp.applied_class_date || cp.class_date) || '').split('T')[0];
+          const amt = (cp.amount === null || cp.amount === undefined) ? pricePerClass : (parseFloat(cp.amount) || 0);
+          if (d && amt >= pricePerClass && !untaggedPaidDates.has(d)) untaggedPaidDates.set(d, 'credit');
+        });
+
+        secondaryPaidDatesOut = new Set(secondaryPaidDates);
+        untaggedPaidDates.forEach((method, d) => { if (!primaryMeetsOn(d)) secondaryPaidDatesOut.add(d); });
+
+        // Effective start: secondary_group_since, else the student's own start (portal floor always applies)
+        let secondaryStartStr = _studentStartStr;
+        const secondarySinceStr = student.secondary_group_since ? String(student.secondary_group_since).split('T')[0] : '';
+        if (secondarySinceStr) {
+          secondaryStartStr = secondarySinceStr < PORTAL_HISTORY_FLOOR_STR ? PORTAL_HISTORY_FLOOR_STR : secondarySinceStr;
+        }
+
+        const secondaryClassDates = new Set();
+        // Local-midnight start (the home loop's UTC-parsed floor can overshoot "today" east of UTC)
+        const [floorY, floorM, floorD] = PORTAL_HISTORY_FLOOR_STR.split('-').map(Number);
+        for (let d = new Date(floorY, floorM - 1, floorD); d <= todayLA; d.setDate(d.getDate() + 1)) {
+          const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          if (dateStr < secondaryStartStr) continue;
+          if (!secondaryActiveDays.includes(daysOfWeek[d.getDay()])) continue;
+          if (secondarySkippedDates.has(dateStr)) continue;
+          if (!isStudentActiveOnDate(dateStr)) continue;
+          secondaryClassDates.add(dateStr);
+        }
+        secondaryOneTimeSchedules.forEach(ot => {
+          const otDate = ot && ot.date ? ot.date.substring(0, 10) : null;
+          if (!otDate || otDate < secondaryStartStr || otDate > todayDateStr) return;
+          if (secondarySkippedDates.has(otDate)) return;
+          if (!isStudentActiveOnDate(otDate)) return;
+          secondaryClassDates.add(otDate);
+        });
+
+        Array.from(secondaryClassDates).sort().forEach(date => {
+          if (date < PORTAL_HISTORY_FLOOR_STR || date > todayDateStr) return;
+          // Already handled as a one-time add into this same group
+          if (crossGroupClasses.some(c => c.date === date && c.group === secondaryGroup)) return;
+          const homeMeets = primaryMeetsOn(date);
+          // Ignored days are date-keyed (Calendar and the server skip both groups' classes that day)
+          if (secondaryIgnoredDates.has(date) || ignoredDates.has(date)) return;
+
+          const paidByTag = secondaryPaidDates.has(date);
+          const isSecondaryPaid = paidByTag || (!homeMeets && untaggedPaidDates.has(date));
+          const secondaryMethod = paidByTag
+            ? (secondaryPaymentMethodByDate.get(date) || '')
+            : (isSecondaryPaid ? (untaggedPaidDates.get(date) || '') : '');
+          // An absence (student_absences, keyed by date) wins over unpaid, same as the cross-group loop.
+          const isSecondaryAbsent = !isSecondaryPaid && absentDates.has(date);
+          const secondaryCredit = secondaryPartialCreditByDate.get(date) || 0;
+          const secondaryRemaining = Math.max(0, +(pricePerClass - secondaryCredit).toFixed(2));
+
+          crossGroupClasses.push({
+            date,
+            group: secondaryGroup,
+            amount: isSecondaryPaid ? pricePerClass : secondaryRemaining,
+            paid: isSecondaryPaid,
+            absent: isSecondaryAbsent,
+            paymentMethod: secondaryMethod
+          });
+          if (isSecondaryAbsent) {
+            if (!absentClasses.some(c => c.date === date)) absentClasses.push({ date, amount: 0, status: 'absent', group: secondaryGroup });
+          } else if (!isSecondaryPaid) {
+            unpaidClasses.push({ date, amount: secondaryRemaining, group: secondaryGroup, creditApplied: secondaryCredit || undefined });
+          }
+        });
+      }
+
       const unpaidAmount = unpaidClasses.reduce((sum, c) => sum + (c.amount || 0), 0);
       debugLog(`💰 FINAL: $${unpaidAmount} (${unpaidClasses.length} unpaid classes)`);
       return {
@@ -9522,6 +9704,7 @@
         absentClasses,
         crossGroupClasses,
         paidDates,
+        secondaryPaidDates: secondaryPaidDatesOut,
         absentDates,
         ignoredDates,
         scheduledDates,
@@ -9951,8 +10134,11 @@
       // Build date → payment method map from actual payment_records rows
       // so each "Paid" row shows HOW the student paid (Stripe, Zelle, Cash, etc.)
       const dateToPaymentMethod = new Map();
+      const _uiSecondaryGroup = getStudentSecondaryGroup(student);
       (prRecordsForUI || []).forEach(pr => {
         if (!pr || pr.status === 'absent' || pr.status === 'ignored' || String(pr.payment_method || '').toLowerCase() === 'ignored') return;
+        // Secondary-group payments are shown on the secondary class's own row (cg.paymentMethod)
+        if (_uiSecondaryGroup && canonicalizeGroupCode(pr.class_group) === _uiSecondaryGroup) return;
         const fallback = (pr.date || '').split('T')[0];
         const resolved = (pr.for_class_dates || pr.for_class)
           ? (function() {
@@ -10329,7 +10515,7 @@
       // Always show the group label in the heading immediately — even if no schedule is found yet.
       const groupNameEl = document.getElementById('scheduleGroupName');
       if (groupNameEl && groupName) {
-        groupNameEl.textContent = ` - Group ${groupName}`;
+        groupNameEl.textContent = ` - ${getStudentGroupCodes(student).map(code => `Group ${code}`).join(' • ')}`;
       }
       
       if (!groupName) {
@@ -10350,34 +10536,59 @@
       }
       
       try {
-        const scheduleData = await getGroupSchedule(groupName);
+        const secondaryGroupName = getStudentSecondaryGroup(student);
+        const [scheduleData, secondaryScheduleData] = await Promise.all([
+          getGroupSchedule(groupName),
+          secondaryGroupName ? getGroupSchedule(secondaryGroupName).catch(() => null) : Promise.resolve(null)
+        ]);
         debugLog('📦 getGroupSchedule returned for group', groupName, ':', scheduleData);
         debugDebug('📦 getGroupSchedule returned:', scheduleData);
         
         if (scheduleData) {
           currentGroupScheduleData = scheduleData;
           currentGroupScheduleSummary = buildScheduleSummary(scheduleData.schedule, scheduleData.one_time_schedules);
+          if (secondaryScheduleData) {
+            currentGroupScheduleSummary = `Group ${groupName}: ${currentGroupScheduleSummary} | Group ${secondaryGroupName}: ${buildScheduleSummary(secondaryScheduleData.schedule, secondaryScheduleData.one_time_schedules)}`;
+          }
           setProfileScheduleText(currentGroupScheduleSummary);
 
           // Show group description if admin has set one
           const descBadge = document.getElementById('groupDescriptionBadge');
           if (descBadge) {
-            if (scheduleData.description) {
-              descBadge.textContent = scheduleData.description;
+            const descriptionText = secondaryScheduleData
+              ? [[groupName, scheduleData.description], [secondaryGroupName, secondaryScheduleData.description]]
+                  .filter(([, text]) => !!text).map(([code, text]) => `Group ${code}: ${text}`).join(' • ')
+              : scheduleData.description;
+            if (descriptionText) {
+              descBadge.textContent = descriptionText;
               descBadge.style.display = 'block';
             } else {
               descBadge.style.display = 'none';
             }
           }
           
-          const scheduleHtml = formatSchedule(scheduleData.schedule, scheduleData.one_time_schedules);
+          let scheduleHtml = formatSchedule(scheduleData.schedule, scheduleData.one_time_schedules);
+          if (secondaryScheduleData) {
+            const groupLabelHtml = code => `<div style="grid-column: 1 / -1; font-family: var(--font-sans); font-size: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(196, 164, 95, 0.65);">Group ${code}</div>`;
+            scheduleHtml = groupLabelHtml(groupName) + scheduleHtml
+              + groupLabelHtml(secondaryGroupName) + formatSchedule(secondaryScheduleData.schedule, secondaryScheduleData.one_time_schedules);
+          }
           document.getElementById('groupScheduleDisplay').innerHTML = scheduleHtml;
           
-          const nextClass = computeNextClass(scheduleData);
+          // Next class across BOTH groups — the soonest one wins
+          let nextClass = computeNextClass(scheduleData);
+          if (nextClass) nextClass.group = groupName;
+          if (secondaryScheduleData) {
+            const secondaryNext = computeNextClass(secondaryScheduleData);
+            if (secondaryNext) {
+              secondaryNext.group = secondaryGroupName;
+              if (!nextClass || secondaryNext.date < nextClass.date) nextClass = secondaryNext;
+            }
+          }
           if (nextClass) {
             const dateOptions = { weekday: 'long', month: 'short', day: 'numeric' };
             const dateStr = nextClass.date.toLocaleDateString('en-US', dateOptions);
-            document.getElementById('nextClassDate').textContent = `${dateStr} — ${nextClass.time}`;
+            document.getElementById('nextClassDate').textContent = `${dateStr} — ${nextClass.time}${secondaryGroupName ? ` · Group ${nextClass.group}` : ''}`;
             
             const now = getNowLA();
             const timerEl = document.getElementById('nextClassTimer');
@@ -10592,7 +10803,7 @@
         document.getElementById('modalStudentEmail').textContent = emailText;
         
         // Group - try multiple possible field names
-        const groupText = student.group_letter || student.group || student.group_name || '-';
+        const groupText = [student.group_letter || student.group || student.group_name || '-', getStudentSecondaryGroup(student)].filter(Boolean).join(' • ');
         document.getElementById('modalStudentGroup').textContent = groupText;
         
         // Schedule - use the formatted summary if available
@@ -13017,10 +13228,11 @@
 
         const maxSelectable = Math.floor(currentBalance / classPrice);
 
-        function fmtDate(d) {
-          const p = d.split('-');
+        function fmtDate(key) {
+          const p = key.split('::')[0].split('-');
+          const grp = key.split('::')[1];
           return new Date(+p[0], +p[1] - 1, +p[2])
-            .toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+            .toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) + (grp ? ' · Group ' + grp : '');
         }
 
         const rowsHtml = unpaidDates.map((d, i) => {
@@ -13274,6 +13486,11 @@
 
         const normalizeGroupForAccess = (value) => canonicalizeGroupCode(value) || String(value || '').replace(/Group\s*/i, '').trim().toUpperCase();
 
+        // Second group (if any): its group-level notes / videos / free access are visible exactly like the primary group's
+        const secondaryGroupCode = getStudentSecondaryGroup(currentStudent);
+        const studentGroupCodes = [...new Set([studentGroup, secondaryGroupCode].filter(Boolean))];
+        const homeFreeGroupCodes = [...new Set([normalizedGroupLetter, secondaryGroupCode].filter(Boolean))];
+
         // Start the queries that don't depend on the one-time-class rows now, so they run in
         // parallel with that query instead of waiting a full network round trip behind it.
         // The database returns at most 1000 rows per request. A student can have far more grant rows than that
@@ -13339,7 +13556,7 @@
             date: normalizeDateString(row.date),
             group: normalizeGroupForAccess(row.notes)
           }))
-          .filter(row => row.date && row.group && row.group !== studentGroup);
+          .filter(row => row.date && row.group && !studentGroupCodes.includes(row.group));
 
         // All enrolled one-time class dates (paid or not) — used so the note still shows
         // up (locked) for the student before she pays, instead of being hidden entirely.
@@ -13370,7 +13587,7 @@
 
         const oneTimeGroupCandidates = Array.from(oneTimeEnrollmentDates.keys());
         const groupFreeAccessCandidates = [...new Set([
-          ...(normalizedGroupLetter ? [normalizedGroupLetter] : []),
+          ...homeFreeGroupCodes,
           ...oneTimeGroupCandidates
         ])];
 
@@ -13382,6 +13599,7 @@
         // ─────────────────────────────────────────────────────────────────────
         const groupNameCandidates = [...new Set([
           ...(studentGroup ? [studentGroup, `Group ${studentGroup}`] : []),
+          ...(secondaryGroupCode ? [secondaryGroupCode, `Group ${secondaryGroupCode}`] : []),
           ...oneTimeGroupCandidates.flatMap(group => [group, `Group ${group}`])
         ])];
 
@@ -13447,13 +13665,13 @@
         const rawGroupPerm = groupPermRes.data || [];
         const homeGroupPermRows = rawGroupPerm.filter(p => {
           const code = canonicalizeGroupCode(p.group_name);
-          return !!studentGroup && code === studentGroup && !blockedNoteIds.has(p.note_id);
+          return studentGroupCodes.includes(code) && !blockedNoteIds.has(p.note_id);
         });
         const rawFreeGroup = freeGroupRes.data || [];
         const homeFreeGroupRows = rawFreeGroup.filter(g => {
           if (blockedNoteIds.has(g.note_id)) return false;
           const code = canonicalizeGroupCode(g.group_letter);
-          return !!normalizedGroupLetter && code === normalizedGroupLetter;
+          return homeFreeGroupCodes.includes(code);
         });
         // A note already available through the student's own group never needs to be
         // re-shown via the one-time cross-group path — "no need to post it again".
@@ -13471,7 +13689,7 @@
         const crossGroupPermRows = rawGroupPerm.filter(p => {
           const code = canonicalizeGroupCode(p.group_name);
           if (!code || blockedNoteIds.has(p.note_id)) return false;
-          if (studentGroup && code === studentGroup) return false; // handled by homeGroupPermRows
+          if (studentGroupCodes.includes(code)) return false; // handled by homeGroupPermRows
           if (homeAccessNoteIds.has(p.note_id)) return false;
           const postDate = normalizeDateString(p.class_date);
           const enrolled = !!postDate && oneTimeEnrollmentDates.get(code)?.has(postDate);
@@ -13481,7 +13699,7 @@
         const crossGroupFreeRows = rawFreeGroup.filter(g => {
           if (blockedNoteIds.has(g.note_id)) return false;
           const code = canonicalizeGroupCode(g.group_letter);
-          if (!code || (normalizedGroupLetter && code === normalizedGroupLetter)) return false;
+          if (!code || homeFreeGroupCodes.includes(code)) return false;
           if (homeAccessNoteIds.has(g.note_id)) return false;
           const postDate = normalizeDateString(g.class_date);
           return !!postDate && oneTimeEnrollmentDates.get(code)?.has(postDate);
@@ -13666,6 +13884,25 @@
           .map(p => p.note_id);
 
         const freeNoteIds = new Set([...(freeAccessNoteIds || []), ...individualAccessNoteIds]);
+
+        // Notes that reach this student ONLY through the secondary group: their paid status is decided by a
+        // class_group = secondary payment for the note's class date, not by the home-group paid dates.
+        const secondaryNoteMeta = new Map(); // noteId -> { date }
+        if (secondaryGroupCode) {
+          const coveredByOtherAccess = new Set();
+          const secondaryAccessRows = [];
+          (permissions || []).forEach(p => {
+            if (canonicalizeGroupCode(p.group_name) === secondaryGroupCode) secondaryAccessRows.push(p); else coveredByOtherAccess.add(p.note_id);
+          });
+          (freeAccessGrants || []).forEach(g => {
+            if (canonicalizeGroupCode(g.group_letter) === secondaryGroupCode) secondaryAccessRows.push(g); else coveredByOtherAccess.add(g.note_id);
+          });
+          secondaryAccessRows.forEach(row => {
+            if (coveredByOtherAccess.has(row.note_id) || secondaryNoteMeta.has(row.note_id)) return;
+            const postDate = normalizeDateString(row.class_date);
+            if (postDate) secondaryNoteMeta.set(row.note_id, { date: postDate });
+          });
+        }
         // Notes granted to THIS student by name (the Free, Share and Access buttons all write one of these rows)
         const individualFreeGrantNoteIds = new Set(
           (freeIndividualRes.data || [])
@@ -13723,6 +13960,13 @@
           notePaymentStatus.set(noteId, isPaidForThisClass || freeNoteIds.has(noteId));
         });
 
+        // Secondary-group notes unlock only on a paid secondary-group class for that date
+        // (pre-floor dates keep the engine's permission-based rule above).
+        secondaryNoteMeta.forEach((meta, noteId) => {
+          if (freeNoteIds.has(noteId) || meta.date < '2026-05-01') return;
+          notePaymentStatus.set(noteId, currentStudentSecondaryPaidDates.has(meta.date));
+        });
+
         if (DEBUG_MODE) debugLog(`   - Unlocked: ${Array.from(notePaymentStatus.values()).filter(v => v).length} / Locked: ${Array.from(notePaymentStatus.values()).filter(v => !v).length}`);
         
         // Transform notes to match expected format
@@ -13768,8 +14012,11 @@
           // isAbsent is false when the student was absent but PAID for this class
           // (paid-for-absent students get note access; absent flag only locks unpaid absences)
           // A free-access grant is unconditional, so it also overrides the absence lock.
+          const secondaryNote = secondaryNoteMeta.get(note.id);
           const isAbsent = (noteClassDate && !hasFreeAccess)
-            ? (absentDatesSet.has(noteClassDate) && !currentStudentPaidDates.has(noteClassDate))
+            ? (secondaryNote
+                ? ((absentDatesSet.has(noteClassDate) || currentStudentAbsentDates.has(noteClassDate)) && !currentStudentSecondaryPaidDates.has(noteClassDate))
+                : (absentDatesSet.has(noteClassDate) && !currentStudentPaidDates.has(noteClassDate)))
             : false;
           
           // 🔐 Use payment-locked notes engine result
@@ -13802,6 +14049,7 @@
             text: note.description || note.title || 'Note', 
             isPaid: isPaid,
             isAbsent: isAbsent, // Flag to show if student was absent
+            classGroup: secondaryNote ? secondaryGroupCode : '', // Billing group for pay-to-unlock ('' = home group)
             hasFreeAccess: hasFreeAccess, // Pass FREE access flag to card
             course: systemName,
             folderIcon: '📚',
@@ -15522,6 +15770,7 @@
       try {
         // Get student's group letter for filtering folders
         const studentGroupLetter = (currentStudent?.group || currentStudent?.group_name || 'A').replace('Group ', '');
+        const secondaryFolderGroup = getStudentSecondaryGroup(currentStudent);
         
         // Use only the notes already in memory — avoids a full table scan that causes
         // statement timeout on large student_notes tables.
@@ -15534,7 +15783,7 @@
           const { data: fetchedFolders, error } = await supabaseClient
             .from('note_folders')
             .select('id, folder_name, icon, sort_order, is_current, group_letter, note_templates (id)')
-            .or(`group_letter.eq.${studentGroupLetter},group_letter.is.null`)  // Group-specific OR global
+            .or(`group_letter.eq.${studentGroupLetter},${secondaryFolderGroup ? `group_letter.eq.${secondaryFolderGroup},` : ''}group_letter.is.null`)  // Group-specific (both groups) OR global
             .is('deleted_at', null)
             .order('sort_order', { ascending: true });
 
@@ -16301,7 +16550,7 @@
           e.stopPropagation();
           const isoDate = note.date.toISOString().split('T')[0];
           const price = window.currentStudent ? getStudentClassPrice(window.currentStudent) : 50;
-          openAbsenceInfoModal(isoDate, price, true);
+          openAbsenceInfoModal(isoDate, price, true, note.classGroup || '');
         });
       } else if (!note.isPaid && !note.isTemplateMissing) {
         // Locked (unpaid) notes — same popup, student can pay for that class date
@@ -16310,7 +16559,7 @@
           e.stopPropagation();
           const isoDate = note.date.toISOString().split('T')[0];
           const price = window.currentStudent ? getStudentClassPrice(window.currentStudent) : 50;
-          openAbsenceInfoModal(isoDate, price, false);
+          openAbsenceInfoModal(isoDate, price, false, note.classGroup || '');
         });
       } else if (note.isPaid && !note.isAbsent && (note.attachments?.length > 0 || note.isTemplateMissing)) {
         // Unlocked notes with attachments get pointer cursor (click handled by delegation)
@@ -17228,8 +17477,10 @@
       // Query notes posted for this group on this date
       (async () => {
         try {
-          const groupLetter = (student.group_letter || student.group || student.group_name || '')
-            .toString().replace(/^Group\s*/i, '').trim().toUpperCase();
+          const groupLetter = (classGroup && classGroup === getStudentSecondaryGroup(student))
+            ? classGroup
+            : (student.group_letter || student.group || student.group_name || '')
+              .toString().replace(/^Group\s*/i, '').trim().toUpperCase();
 
           // Use a date range to handle timestamps stored as YYYY-MM-DDT...
           const dateStart = isoDate;                     // e.g. "2026-06-02"
@@ -17617,7 +17868,24 @@
         return;
       }
 
-      const unpaidDates = normalizeClassDateList(window.currentUnpaidClasses || []).sort((a, b) => a.localeCompare(b));
+      // Secondary-group classes are keyed "date::group" so they stay separate from a home-group class on the same date
+      const secondaryCreditGroup = getStudentSecondaryGroup(student);
+      const unpaidDates = secondaryCreditGroup
+        ? Array.from(new Set(buildPaymentBillingUnits().map(u => (u.group === secondaryCreditGroup ? `${u.date}::${u.group}` : u.date))))
+        : normalizeClassDateList(window.currentUnpaidClasses || []).sort((a, b) => a.localeCompare(b));
+      const parseCreditKey = key => {
+        const [date, group] = String(key).split('::');
+        return { date, group: group || '' };
+      };
+      // Limits a credit_payments query to one billing group (a no-op for single-group students)
+      const scopeCreditRows = (query, group) => {
+        if (group) return query.eq('class_group', group);
+        return secondaryCreditGroup ? query.is('class_group', null) : query;
+      };
+      const creditRowKey = row => {
+        const date = String(row.class_date || '').split('T')[0];
+        return secondaryCreditGroup && canonicalizeGroupCode(row.class_group) === secondaryCreditGroup ? `${date}::${secondaryCreditGroup}` : date;
+      };
       if (unpaidDates.length === 0) {
         showCustomAlert('There are no unpaid classes to cover from credit.', 'info');
         return;
@@ -17651,13 +17919,17 @@
       // earliest unpaid date instead of blocking. The remainder still needs to be paid
       // (e.g. via card) — the portal will show the reduced remaining balance for that date.
       if (Math.floor(currentBalance / classPrice) <= 0) {
-        const earliestDate = unpaidDates[0];
+        const earliestUnit = parseCreditKey(unpaidDates[0]);
+        const earliestDate = earliestUnit.date;
 
-        const { data: existingPartialCredit, error: existingPartialErr } = await supabaseClient
+        const { data: existingPartialRows, error: existingPartialErr } = await supabaseClient
           .from('credit_payments')
-          .select('class_date')
+          .select(secondaryCreditGroup ? '*' : 'class_date')
           .eq('student_id', student.id)
           .eq('class_date', earliestDate);
+        const existingPartialCredit = secondaryCreditGroup
+          ? (existingPartialRows || []).filter(r => creditRowKey(r) === unpaidDates[0])
+          : existingPartialRows;
 
         if (existingPartialErr) {
           showCustomAlert(`Could not verify existing credit payments: ${existingPartialErr.message}`, 'error');
@@ -17684,6 +17956,7 @@
             applied_class_date: earliestDate,
             amount: currentBalance,
             balance_after: 0,
+            ...(earliestUnit.group ? { class_group: earliestUnit.group } : {}),
           }]);
 
         if (partialInsertErr) {
@@ -17697,11 +17970,14 @@
           .eq('id', student.id);
 
         if (partialUpdateErr) {
-          await supabaseClient
-            .from('credit_payments')
-            .delete()
-            .eq('student_id', student.id)
-            .eq('class_date', earliestDate);
+          await scopeCreditRows(
+            supabaseClient
+              .from('credit_payments')
+              .delete()
+              .eq('student_id', student.id)
+              .eq('class_date', earliestDate),
+            earliestUnit.group
+          );
           showCustomAlert(`Failed to update credit balance: ${partialUpdateErr.message}`, 'error');
           return;
         }
@@ -17722,16 +17998,16 @@
       // Guard against stale UI state: skip class dates already covered by credit entries.
       const { data: existingCredits, error: existingCreditsErr } = await supabaseClient
         .from('credit_payments')
-        .select('class_date, applied_class_date')
+        .select(secondaryCreditGroup ? '*' : 'class_date, applied_class_date')
         .eq('student_id', student.id)
-        .in('class_date', datesToApply);
+        .in('class_date', datesToApply.map(k => parseCreditKey(k).date));
 
       if (existingCreditsErr) {
         showCustomAlert(`Could not verify existing credit payments: ${existingCreditsErr.message}`, 'error');
         return;
       }
 
-      const existingSet = new Set((existingCredits || []).map(r => String(r.class_date || '').split('T')[0]).filter(Boolean));
+      const existingSet = new Set((existingCredits || []).map(r => creditRowKey(r)).filter(Boolean));
       const insertDates = datesToApply.filter(d => !existingSet.has(d));
 
       if (insertDates.length === 0) {
@@ -17742,13 +18018,17 @@
 
       const actualTotalToApply = classPrice * insertDates.length;
       const actualNewBalance = +(currentBalance - actualTotalToApply).toFixed(2);
-      const rows = insertDates.map((dateStr, idx) => ({
-        student_id: student.id,
-        class_date: dateStr,
-        applied_class_date: dateStr,
-        amount: classPrice,
-        balance_after: +(currentBalance - classPrice * (idx + 1)).toFixed(2),
-      }));
+      const rows = insertDates.map((key, idx) => {
+        const unit = parseCreditKey(key);
+        return {
+          student_id: student.id,
+          class_date: unit.date,
+          applied_class_date: unit.date,
+          amount: classPrice,
+          balance_after: +(currentBalance - classPrice * (idx + 1)).toFixed(2),
+          ...(unit.group ? { class_group: unit.group } : {}),
+        };
+      });
 
       const { error: insertErr } = await supabaseClient
         .from('credit_payments')
@@ -17765,11 +18045,18 @@
         .eq('id', student.id);
 
       if (updateErr) {
-        await supabaseClient
-          .from('credit_payments')
-          .delete()
-          .eq('student_id', student.id)
-          .in('class_date', insertDates);
+        if (secondaryCreditGroup) {
+          for (const key of insertDates) {
+            const unit = parseCreditKey(key);
+            await scopeCreditRows(supabaseClient.from('credit_payments').delete().eq('student_id', student.id).eq('class_date', unit.date), unit.group);
+          }
+        } else {
+          await supabaseClient
+            .from('credit_payments')
+            .delete()
+            .eq('student_id', student.id)
+            .in('class_date', insertDates);
+        }
         showCustomAlert(`Failed to update credit balance: ${updateErr.message}`, 'error');
         return;
       }
@@ -18185,17 +18472,20 @@ function showPaymentReminder(url, room) {
 
   // Build class list
   var unpaidClasses = window.currentUnpaidClasses || [];   // array of date strings
+  var unpaidClassGroupList = window.currentUnpaidClassGroupList || [];
+  var secondaryGroupCode = (typeof getStudentSecondaryGroup === 'function') ? getStudentSecondaryGroup(window.currentStudent) : '';
   var price = (window.currentStudent && parseFloat(window.currentStudent.price_per_class)) || 0;
   var total = window.currentTotalUnpaid || 0;
   var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
   var listHtml = '';
   if (unpaidClasses.length > 0) {
-    unpaidClasses.forEach(function(d) {
+    unpaidClasses.forEach(function(d, idx) {
       var parts = d.split('-');
       var label = parts.length === 3
         ? MON[parseInt(parts[1],10)-1] + ' ' + parseInt(parts[2],10) + ', ' + parts[0]
         : d;
+      if (secondaryGroupCode && unpaidClassGroupList[idx] === secondaryGroupCode) label += ' · Group ' + secondaryGroupCode;
       listHtml += '<div style="display:flex;justify-content:space-between;align-items:center;' +
         'background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);' +
         'border-radius:8px;padding:8px 12px;">' +

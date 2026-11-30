@@ -325,6 +325,8 @@ function evaluate(ctx: Ctx, ix: Index, student: any): Evaluation {
   const blocks: string[] = [];
   const sb0 = statusBlock(ix, student, ctx.today);
   const o = computeOutstanding(ix, student, ctx.today);
+  // A student in two groups is reminded about the unpaid classes of both
+  const unpaidDates = o.secondaryDates.length ? [...o.dates, ...o.secondaryDates].sort() : o.dates;
   const phone = normalizePhone(student.phone, ctx.settings.default_country_code);
   const prefs = ctx.studentPrefs.get(String(student.id));
   let outstanding = false;
@@ -332,7 +334,7 @@ function evaluate(ctx: Ctx, ix: Index, student: any): Evaluation {
   // Anyone who owes money is reminded whatever their status (paused / graduated / hidden); only free students are exempt.
   if (sb0 && sb0 !== 'paused') {
     blocks.push(sb0);
-  } else if (o.dates.length === 0) {
+  } else if (unpaidDates.length === 0) {
     blocks.push('no_unpaid');
   } else if (o.price <= 0) {
     blocks.push('no_price');
@@ -344,7 +346,7 @@ function evaluate(ctx: Ctx, ix: Index, student: any): Evaluation {
   if (prefs?.opted_out) blocks.push('opted_out');
   if (!phone.ok) blocks.push(phone.reason!);
 
-  return { student, group: String(student.group_name || ''), dates: o.dates, amount: o.amount, price: o.price, phone, outstanding, blocks };
+  return { student, group: String(student.group_name || ''), dates: unpaidDates, amount: o.amount, price: o.price, phone, outstanding, blocks };
 }
 
 // ── sending one reminder ───────────────────────────────────────────────────────────────────
@@ -641,7 +643,7 @@ async function actionCron() {
     const seen = new Set<string>();
     for (const slot of slots) {
       for (const st of ctx.ds!.students) {
-        if (slot.group && String(st.group_name) !== slot.group) continue;
+        if (slot.group && String(st.group_name) !== slot.group && String(st.secondary_group_name || '') !== slot.group) continue;
         const k = `${st.id}|${slot.key}`;
         if (seen.has(k)) continue;
         seen.add(k);

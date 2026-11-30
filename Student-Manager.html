@@ -2722,6 +2722,11 @@
                 </div>
               </div>
 
+              <div class="profile-field">
+                <div class="profile-field-label">Second Group <span style="opacity:0.6;text-transform:none;letter-spacing:0;">(optional — class times must not overlap)</span></div>
+                <div class="group-selector" id="secondaryGroupButtons"></div>
+              </div>
+
               <div class="profile-section-title" style="margin-top:22px;">Visibility</div>
 
               <div class="profile-toggle-row">
@@ -2990,6 +2995,12 @@
         return `Group ${code}`;
       }
 
+      // "Group A" or, for a student in two groups, "Group A + Group C"
+      function formatStudentGroupsDisplay(student) {
+        const primary = formatGroupDisplay(student?.groupCode || student?.group || '');
+        return student?.secondaryGroupCode ? `${primary} + ${formatGroupDisplay(student.secondaryGroupCode)}` : primary;
+      }
+
       const DEFAULT_GROUP_CODES = ['A', 'B', 'C', 'D', 'E', 'F'];
       let activeGroupCodes = [...DEFAULT_GROUP_CODES];
 
@@ -3044,6 +3055,176 @@
         }
       }
 
+      // ============================================================
+      // SECOND GROUP (a student can attend two groups whose class times do not overlap)
+      // ============================================================
+      const GROUP_CLASS_DURATION_MIN = 120; // classes are assumed to run 2 hours when checking for overlaps
+      const SCHEDULE_DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+      function parseClassTimeToMinutes(text) {
+        const raw = String(text || '').trim();
+        let m = raw.match(/^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/i);
+        if (m) {
+          const hours = (parseInt(m[1], 10) % 12) + (m[3].toLowerCase() === 'p' ? 12 : 0);
+          return hours * 60 + parseInt(m[2] || '0', 10);
+        }
+        m = raw.match(/^(\d{1,2}):(\d{2})$/);
+        return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+      }
+
+      // groups.schedule looks like "Monday 8:00 PM, Wednesday 8:00 PM"
+      function parseGroupWeeklySessions(scheduleStr) {
+        const sessions = [];
+        String(scheduleStr || '').replace(/\s*;\s*/g, ',').split(',').forEach(part => {
+          const match = part.trim().match(/^([A-Za-z/]+)\s+(.+)$/);
+          if (!match) return;
+          match[1].split('/').forEach(dayText => {
+            const dow = SCHEDULE_DAY_NAMES.findIndex(name => name.slice(0, 3).toLowerCase() === dayText.trim().slice(0, 3).toLowerCase());
+            if (dow >= 0) sessions.push({ dow, timeText: match[2].trim(), start: parseClassTimeToMinutes(match[2]) });
+          });
+        });
+        return sessions;
+      }
+
+      function groupClassTimesOverlap(sessionA, sessionB) {
+        // A time that cannot be read is treated as a clash so a double-booking is never allowed silently.
+        if (sessionA.start == null || sessionB.start == null) return true;
+        return Math.abs(sessionA.start - sessionB.start) < GROUP_CLASS_DURATION_MIN;
+      }
+
+      // Returns a readable description of the first clash between two groups, or null when they never overlap.
+      async function findGroupScheduleConflict(codeA, codeB) {
+        const wanted = [codeA, codeB];
+        const { data, error } = await supabaseClient
+          .from('groups')
+          .select('group_name, schedule, one_time_schedules')
+          .in('group_name', [...wanted, ...wanted.map(code => `Group ${code}`)]);
+        if (error) throw error;
+
+        const byCode = new Map((data || []).map(g => [canonicalizeGroupCode(g.group_name || ''), g]));
+        const todayISO = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date());
+        const describe = (code, dow, timeText) => `Group ${code} (${SCHEDULE_DAY_NAMES[dow]} ${timeText})`;
+
+        const load = code => {
+          const group = byCode.get(code) || {};
+          const oneTime = (Array.isArray(group.one_time_schedules) ? group.one_time_schedules : [])
+            .map(ot => {
+              const date = ot && ot.date ? String(ot.date).substring(0, 10) : '';
+              if (!date || date < todayISO) return null;
+              const timeText = String(ot.time || '').trim();
+              return { date, dow: new Date(`${date}T12:00:00`).getDay(), timeText, start: parseClassTimeToMinutes(timeText) };
+            })
+            .filter(Boolean);
+          return { code, weekly: parseGroupWeeklySessions(group.schedule), oneTime };
+        };
+        const a = load(codeA);
+        const b = load(codeB);
+
+        for (const sa of a.weekly) {
+          for (const sb of b.weekly) {
+            if (sa.dow === sb.dow && groupClassTimesOverlap(sa, sb)) {
+              return `${describe(a.code, sa.dow, sa.timeText)} overlaps ${describe(b.code, sb.dow, sb.timeText)}`;
+            }
+          }
+        }
+        for (const [one, other] of [[a, b], [b, a]]) {
+          for (const ot of one.oneTime) {
+            for (const session of other.weekly) {
+              if (ot.dow === session.dow && groupClassTimesOverlap(ot, session)) {
+                return `${describe(one.code, ot.dow, ot.timeText)} on ${ot.date} overlaps ${describe(other.code, session.dow, session.timeText)}`;
+              }
+            }
+          }
+        }
+        for (const oa of a.oneTime) {
+          for (const ob of b.oneTime) {
+            if (oa.date === ob.date && groupClassTimesOverlap(oa, ob)) {
+              return `${describe(a.code, oa.dow, oa.timeText)} on ${oa.date} overlaps ${describe(b.code, ob.dow, ob.timeText)}`;
+            }
+          }
+        }
+        return null;
+      }
+
+      function renderSecondaryGroupButtons() {
+        const container = document.getElementById('secondaryGroupButtons');
+        if (!container) return;
+
+        const primary = canonicalizeGroupCode(currentStudent?.groupCode || '');
+        const secondary = canonicalizeGroupCode(currentStudent?.secondaryGroupCode || '');
+        const codes = ((activeGroupCodes && activeGroupCodes.length) ? activeGroupCodes : DEFAULT_GROUP_CODES)
+          .filter(code => code !== primary);
+        if (secondary && !codes.includes(secondary)) codes.push(secondary);
+
+        if (!primary) {
+          container.innerHTML = '<div style="font-size:12px;color:rgba(255,255,255,0.5);">Choose a main group first.</div>';
+          return;
+        }
+
+        container.innerHTML = codes.map(code => `
+          <button class="group-btn${code === secondary ? ' active' : ''}" onclick="selectSecondaryGroup('${code}', this)">${code}</button>
+        `).join('');
+      }
+
+      async function selectSecondaryGroup(letter, btn) {
+        if (!currentStudent) return;
+
+        try {
+          const code = canonicalizeGroupCode(letter);
+          const primary = canonicalizeGroupCode(currentStudent.groupCode || '');
+          const current = canonicalizeGroupCode(currentStudent.secondaryGroupCode || '');
+          const previousSecondary = currentStudent.secondaryGroupCode || null;
+          const previousSince = currentStudent.secondaryGroupSince || null;
+
+          if (!primary) {
+            await customAlert('Main Group Required', 'Choose the main group before adding a second group.');
+            return;
+          }
+
+          // Clicking the active second group removes it
+          if (code === current) {
+            const confirmed = await customConfirm(
+              'Remove Second Group?',
+              `Remove ${currentStudent.name} from Group ${code}? Notes they already had access to stay visible, and any unpaid Group ${code} classes are kept as debt.`
+            );
+            if (!confirmed) return;
+            currentStudent.secondaryGroupCode = null;
+            currentStudent.secondaryGroupSince = null;
+          } else {
+            if (code === primary) return;
+            if (!activeGroupCodes.includes(code)) {
+              await customAlert('Inactive Group', `Group ${code} is not active in Group Manager.`);
+              return;
+            }
+            const conflict = await findGroupScheduleConflict(primary, code);
+            if (conflict) {
+              await customAlert('Schedules Overlap', `${currentStudent.name} cannot be in both groups: ${conflict}.`, 'error');
+              return;
+            }
+            currentStudent.secondaryGroupCode = code;
+            currentStudent.secondaryGroupSince = null; // saveStudent stamps the join date
+          }
+
+          const result = await saveStudent(currentStudent);
+          if (!result) {
+            currentStudent.secondaryGroupCode = previousSecondary;
+            currentStudent.secondaryGroupSince = previousSince;
+            renderSecondaryGroupButtons();
+            await customAlert('Second Group', 'Could not save the second group. Please try again.', 'error');
+            return;
+          }
+          currentStudent.secondaryGroupCode = result.secondary_group_name ? canonicalizeGroupCode(result.secondary_group_name) : null;
+          currentStudent.secondaryGroupSince = result.secondary_group_since || null;
+          renderSecondaryGroupButtons();
+          await renderStudentCards();
+        } catch (error) {
+          console.error('❌ Error in selectSecondaryGroup:', error);
+          await customAlert('Second Group', `Could not update the second group: ${error.message}`, 'error');
+        }
+      }
+
       function renderGroupFilterOptions(selectId) {
         const selectEl = document.getElementById(selectId);
         if (!selectEl) return;
@@ -3065,6 +3246,7 @@
 
       function syncAllGroupDrivenUI() {
         renderEditModalGroupButtons();
+        renderSecondaryGroupButtons();
         renderGroupFilterOptions('groupFilter');
         renderGroupFilterOptions('portalRegGroupFilter');
       }
@@ -3671,6 +3853,8 @@
                 name: s.name,
                 group: formatGroupDisplay(groupCode),
                 groupCode,
+                secondaryGroupCode: canonicalizeGroupCode(s.secondary_group_name || '') || null,
+                secondaryGroupSince: s.secondary_group_since ? String(s.secondary_group_since).split('T')[0] : null,
                 price_per_class: s.price_per_class || 0,
                 balance: s.balance || 0,
                 phone: s.phone || '',
@@ -3863,7 +4047,7 @@
       // explicit "added to class" row for the old group (the same record Calendar's "Add student to class"
       // writes). Days that are paid, absent, ignored, cancelled by the old group, credited or while the student
       // was paused are left alone. Returns the dates (dryRun = only report them).
-      async function keepOldGroupDebtOnMove(student, oldGroupCode, previousStartDate, dryRun) {
+      async function keepOldGroupDebtOnMove(student, oldGroupCode, previousStartDate, dryRun, homeGroupCode = null) {
         const FLOOR = '2026-05-01'; // debt floor shared with student-portal / Calendar
         const toDay = value => String(value || '').split('T')[0];
         const todayLA = new Intl.DateTimeFormat('en-CA', {
@@ -3874,14 +4058,16 @@
         if (String(student.notes || '').includes(FREE_STUDENT_MARKER) || !(Number(student.price_per_class) > 0)) return [];
 
         const groupNames = [oldGroupCode, `Group ${oldGroupCode}`];
+        // Set when a second group is removed: an UNTAGGED payment on a day the student's main group also meets pays the main class only
+        const homeNames = homeGroupCode ? [homeGroupCode, `Group ${homeGroupCode}`] : [];
         const aliases = Array.isArray(student.aliases) ? student.aliases : String(student.aliases || '').split(',');
         const names = [student.name, ...aliases].map(n => String(n || '').replace(/[^a-zA-Z0-9 ]/g, '').trim()).filter(Boolean);
         const nameFilters = names.map(n => `,payer_name.ilike.%${n}%,resolved_student_name.ilike.%${n}%`).join('');
         const [groupRes, skippedRes, recordsRes, creditsRes, absencesRes, zelleRes, visibilityRes] = await Promise.all([
-          supabaseClient.from('groups').select('group_name, schedule, one_time_schedules').in('group_name', groupNames),
+          supabaseClient.from('groups').select('group_name, schedule, one_time_schedules').in('group_name', [...groupNames, ...homeNames]),
           supabaseClient.from('skipped_classes').select('class_date').in('group_name', groupNames),
           supabaseClient.from('payment_records').select('date, status, payment_method, class_group, notes').eq('student_id', student.id),
-          supabaseClient.from('credit_payments').select('class_date, applied_class_date').eq('student_id', student.id),
+          supabaseClient.from('credit_payments').select('class_date, applied_class_date, class_group').eq('student_id', student.id),
           supabaseClient.from('student_absences').select('class_date').eq('student_id', student.id),
           supabaseClient.from('payments')
             .select('for_class, for_class_dates, payer_name, resolved_student_name, student_id, linked_student_id')
@@ -3892,10 +4078,22 @@
         const failed = [groupRes, skippedRes, recordsRes, creditsRes, absencesRes, zelleRes, visibilityRes].find(r => r.error);
         if (failed) throw failed.error;
 
-        const group = (groupRes.data || [])[0];
+        const group = (groupRes.data || []).find(g => canonicalizeGroupCode(g.group_name || '') === canonicalizeGroupCode(oldGroupCode));
+        const homeGroup = homeGroupCode
+          ? (groupRes.data || []).find(g => canonicalizeGroupCode(g.group_name || '') === canonicalizeGroupCode(homeGroupCode))
+          : null;
         const scheduleStr = group && group.schedule ? group.schedule : '';
         const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
         const scheduleDays = new Set(dayNames.filter(d => scheduleStr.includes(d) || scheduleStr.includes(d.slice(0, 3))));
+        const homeScheduleStr = homeGroup && homeGroup.schedule ? homeGroup.schedule : '';
+        const homeOneTimeDays = new Set((Array.isArray(homeGroup && homeGroup.one_time_schedules) ? homeGroup.one_time_schedules : [])
+          .map(ot => toDay(ot && ot.date)).filter(Boolean));
+        const homeMeetsOn = dateStr => {
+          if (!homeGroup) return false;
+          const dayName = dayNames[new Date(`${dateStr}T12:00:00`).getDay()];
+          return homeScheduleStr.includes(dayName) || homeScheduleStr.includes(dayName.slice(0, 3)) || homeOneTimeDays.has(dateStr);
+        };
+        const deleteUntaggedPaid = dateStr => { if (!homeMeetsOn(dateStr)) classDates.delete(dateStr); };
         const classDates = new Set();
         for (let d = new Date(`${fromDate}T12:00:00`), guard = 0; guard < 800; d.setDate(d.getDate() + 1), guard++) {
           const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -3908,7 +4106,11 @@
         });
         (skippedRes.data || []).forEach(r => classDates.delete(toDay(r.class_date)));
         (absencesRes.data || []).forEach(r => classDates.delete(toDay(r.class_date)));
-        (creditsRes.data || []).forEach(r => classDates.delete(toDay(r.applied_class_date || r.class_date)));
+        (creditsRes.data || []).forEach(r => {
+          const creditDay = toDay(r.applied_class_date || r.class_date);
+          if (String(r.class_group || '').trim() === oldGroupCode) classDates.delete(creditDay);
+          else deleteUntaggedPaid(creditDay);
+        });
 
         // A row pays/ignores/replaces an old-group day when it is untagged or tagged with the old group
         (recordsRes.data || []).forEach(r => {
@@ -3918,7 +4120,9 @@
           const status = String(r.status || '').toLowerCase();
           if (method === 'manual_enrollment' && String(r.notes || '') !== oldGroupCode && String(r.notes || '') !== '') return;
           if (['paid', 'excused', 'ignored', 'absent'].includes(status) || method === 'ignored' || method === 'manual_enrollment') {
-            classDates.delete(toDay(r.date));
+            const isPlainPayment = !tag && (status === 'paid' || status === 'excused') && method !== 'ignored' && method !== 'manual_enrollment';
+            if (isPlainPayment) deleteUntaggedPaid(toDay(r.date));
+            else classDates.delete(toDay(r.date));
           }
         });
 
@@ -3930,7 +4134,7 @@
           if (!isOwn) return;
           let paidFor = p.for_class_dates != null ? p.for_class_dates : (p.for_class != null ? p.for_class : []);
           if (!Array.isArray(paidFor)) paidFor = [paidFor];
-          paidFor.forEach(entry => classDates.delete(toDay(entry && typeof entry === 'object' ? (entry.class_date || entry.date) : entry)));
+          paidFor.forEach(entry => deleteUntaggedPaid(toDay(entry && typeof entry === 'object' ? (entry.class_date || entry.date) : entry)));
         });
 
         const history = (visibilityRes.data || []).map(r => ({ date: toDay(r.effective_date), visible: r.visible === true || String(r.visible).toLowerCase() === 'true' }));
@@ -4068,10 +4272,24 @@
           const resolvedGroupName = formatGroupDisplay(resolvedGroupCode);
           student.groupCode = resolvedGroupCode;
           student.group = resolvedGroupName;
+
+          // Second group: only written when the caller carries the field (other callers save partial objects)
+          const secondaryProvided = student.secondaryGroupCode !== undefined;
+          let resolvedSecondaryCode = secondaryProvided ? canonicalizeGroupCode(student.secondaryGroupCode || '') : '';
+          if (!resolvedGroupCode || resolvedSecondaryCode === resolvedGroupCode) resolvedSecondaryCode = '';
+          let removedSecondaryCode = null;
+          let removedSecondarySince = null;
+          let secondaryJoinDate = null;
+          const laToday = () => new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'
+          }).format(new Date());
           
           // ✅ AUTO-CREATE GROUP: Ensure group exists in groups table when assigning to student
           if (resolvedGroupCode && resolvedGroupCode.trim() !== '') {
             await ensureGroupExists(resolvedGroupCode);
+          }
+          if (resolvedSecondaryCode) {
+            await ensureGroupExists(resolvedSecondaryCode);
           }
 
           // 📌 GROUP CHANGE: snapshot the student's currently-accessible notes from
@@ -4082,10 +4300,22 @@
           if (student.id) {
             const { data: existingStudentRow } = await supabaseClient
               .from('students')
-              .select('group_name')
+              .select('group_name, secondary_group_name, secondary_group_since')
               .eq('id', student.id)
               .maybeSingle();
             const oldGroupCode = existingStudentRow?.group_name || null;
+            const oldSecondaryCode = canonicalizeGroupCode(existingStudentRow?.secondary_group_name || '');
+            if (secondaryProvided && oldSecondaryCode && oldSecondaryCode !== resolvedSecondaryCode) {
+              // Leaving (or replacing) the second group: keep the notes they already had, like a main-group move
+              await carryForwardGroupNotePermissions(student.id, oldSecondaryCode);
+              removedSecondaryCode = oldSecondaryCode;
+              removedSecondarySince = existingStudentRow?.secondary_group_since || null;
+            }
+            if (resolvedSecondaryCode) {
+              secondaryJoinDate = resolvedSecondaryCode === oldSecondaryCode
+                ? (existingStudentRow?.secondary_group_since || student.secondaryGroupSince || laToday())
+                : laToday();
+            }
             if (oldGroupCode && resolvedGroupCode && oldGroupCode !== resolvedGroupCode) {
               await carryForwardGroupNotePermissions(student.id, oldGroupCode);
               const oldCanonical = canonicalizeGroupCode(oldGroupCode);
@@ -4139,6 +4369,13 @@
             start_date: student.start_date || null,
             updated_at: new Date().toISOString()
           };
+
+          if (secondaryProvided) {
+            studentData.secondary_group_name = resolvedSecondaryCode || null;
+            studentData.secondary_group_since = resolvedSecondaryCode
+              ? (secondaryJoinDate || student.secondaryGroupSince || laToday())
+              : null;
+          }
           
           // Add student_id for new students only
           if (generatedStudentId) {
@@ -4208,6 +4445,27 @@
 
           debugLog('✅ Student saved to Supabase:', result.data[0]);
           debugLog(`   show_in_grid saved as:`, result.data[0].show_in_grid);
+
+          // Left the second group: unpaid classes of that group stay as debt (same as a main-group move)
+          if (removedSecondaryCode) {
+            let keptSecondaryDates = [];
+            let keepSecondaryFailed = false;
+            try {
+              keptSecondaryDates = await keepOldGroupDebtOnMove(result.data[0], removedSecondaryCode, removedSecondarySince, false, resolvedGroupCode);
+            } catch (e) {
+              keepSecondaryFailed = true;
+              console.warn('⚠️ keepOldGroupDebtOnMove (second group) failed:', e);
+            }
+            await customAlert(
+              'Second Group Removed',
+              `${student.name} left Group ${removedSecondaryCode}. ` +
+              (keepSecondaryFailed
+                ? `Group ${removedSecondaryCode} classes could not be checked: open the Calendar and use "Add student to class" for any Group ${removedSecondaryCode} class the student still owes.`
+                : keptSecondaryDates.length
+                  ? `Unpaid Group ${removedSecondaryCode} classes were kept as debt: ${keptSecondaryDates.join(', ')}.`
+                  : `There are no unpaid Group ${removedSecondaryCode} classes.`)
+            );
+          }
 
           // After the move is saved, stop the old group's cancelled days becoming debt.
           if (movedFromGroupCode) {
@@ -4345,6 +4603,7 @@
                 <div class="student-name" title="${student.name}">${student.name}</div>
                 ${student.college ? `<div style="font-size: 11px; color: rgba(138, 180, 255, 0.6); margin-bottom: 8px;">🎓 ${student.college}</div>` : ''}
                 <div class="meta-badges">
+                  ${student.secondaryGroupCode ? `<div class="meta-badge">Groups ${getGroupLetter(student.groupCode || student.group)} + ${getGroupLetter(student.secondaryGroupCode)}</div>` : ''}
                   <div class="meta-badge credit">
                     ${svgIconCache.dollar}
                     ${formatCredit(balanceAmount)}
@@ -4381,6 +4640,11 @@
           const key = student.groupCode || '__none__';
           if (!groupMap.has(key)) groupMap.set(key, []);
           groupMap.get(key).push(student);
+          // A student in two groups also belongs to the second group's stack
+          if (student.secondaryGroupCode && student.secondaryGroupCode !== key) {
+            if (!groupMap.has(student.secondaryGroupCode)) groupMap.set(student.secondaryGroupCode, []);
+            groupMap.get(student.secondaryGroupCode).push(student);
+          }
         });
 
         if (groupMap.size === 0) {
@@ -4546,10 +4810,10 @@
         if (!payingStudents.length) return;
 
         const studentIds = payingStudents.map(s => s.id);
-        const groupCodes = Array.from(new Set(payingStudents.map(s => s.groupCode).filter(Boolean)));
+        const groupCodes = Array.from(new Set(payingStudents.flatMap(s => [s.groupCode, s.secondaryGroupCode]).filter(Boolean)));
 
         const [prRes, skipRes, grpRes, paymentsRes, creditsRes, absencesRes, visibilityRes] = await Promise.all([
-          fetchAllRows(() => supabaseClient.from('payment_records').select('student_id,date,status,payment_method,amount').in('student_id', studentIds).order('id')),
+          fetchAllRows(() => supabaseClient.from('payment_records').select('student_id,date,status,payment_method,amount,class_group').in('student_id', studentIds).order('id')),
           groupCodes.length
             ? supabaseClient.from('skipped_classes').select('group_name,class_date').in('group_name', groupCodes).gte('class_date', FLOOR)
             : Promise.resolve({ data: [], error: null }),
@@ -4557,7 +4821,7 @@
             ? supabaseClient.from('groups').select('group_name,schedule,one_time_schedules').in('group_name', groupCodes)
             : Promise.resolve({ data: [], error: null }),
           fetchAllRows(() => supabaseClient.from('payments').select('for_class,for_class_dates,email_date,payer_name,resolved_student_name,student_id,linked_student_id').order('id')),
-          supabaseClient.from('credit_payments').select('student_id,class_date,applied_class_date').in('student_id', studentIds),
+          supabaseClient.from('credit_payments').select('student_id,class_date,applied_class_date,class_group').in('student_id', studentIds),
           supabaseClient.from('student_absences').select('student_id,class_date').in('student_id', studentIds),
           supabaseClient.from('student_visibility_history').select('student_id,visible,effective_date').in('student_id', studentIds).order('effective_date', { ascending: true })
         ]);
@@ -4606,11 +4870,15 @@
         });
 
         const paidByStudent = new Map();
+        const secondaryPaidByStudent = new Map(); // dates paid for the second group (payment tagged with that group)
+        const secondaryCodeByStudent = new Map();
         const ignoredByStudent = new Map();
         const manualEnrollByStudent = new Map();
         payingStudents.forEach(s => {
           const sid = String(s.id);
           paidByStudent.set(sid, new Set());
+          secondaryPaidByStudent.set(sid, new Set());
+          if (s.secondaryGroupCode) secondaryCodeByStudent.set(sid, s.secondaryGroupCode);
           ignoredByStudent.set(sid, new Set());
           manualEnrollByStudent.set(sid, new Set());
         });
@@ -4623,6 +4891,13 @@
           const method = String(pr.payment_method || '').toLowerCase();
           const amount = Number(pr.amount || 0);
           const dates = extractForClassDates(pr, (pr.date || '').split('T')[0]);
+
+          const secondaryTag = secondaryCodeByStudent.get(sid);
+          if (secondaryTag && String(pr.class_group || '').trim() === secondaryTag &&
+              (status === 'paid' || status === 'excused') && method !== 'ignored') {
+            dates.forEach(d => secondaryPaidByStudent.get(sid).add(d));
+            return;
+          }
 
           const isManualEnroll = method === 'manual_enrollment'
             || method === 'manual-enrollment'
@@ -4689,7 +4964,13 @@
           const sid = String(cp.student_id || '');
           if (!paidByStudent.has(sid)) return;
           const d = normalizeDate(cp.applied_class_date || cp.class_date);
-          if (d) paidByStudent.get(sid).add(d);
+          if (!d) return;
+          const secondaryTag = secondaryCodeByStudent.get(sid);
+          if (secondaryTag && String(cp.class_group || '').trim() === secondaryTag) {
+            secondaryPaidByStudent.get(sid).add(d);
+          } else {
+            paidByStudent.get(sid).add(d);
+          }
         });
 
         const isStudentActiveOnDate = (student, dateStr, history) => {
@@ -4718,7 +4999,18 @@
           const pricePerClass = parseFloat(student.price_per_class) || 0;
           if (pricePerClass <= 0) return;
 
-          const groupCode = student.groupCode || canonicalizeGroupCode(student.group || '');
+          const primaryGroupCode = student.groupCode || canonicalizeGroupCode(student.group || '');
+          const primaryData = schedulesByGroup.get(primaryGroupCode) || {};
+          const primaryScheduleStr = String(primaryData.schedule || '');
+          const primaryMeetsOn = dateStr => {
+            const dayName = daysOfWeek[new Date(`${dateStr}T12:00:00`).getDay()];
+            return primaryScheduleStr.includes(dayName) || primaryScheduleStr.includes(dayName.slice(0, 3)) ||
+              (Array.isArray(primaryData.one_time_schedules) && primaryData.one_time_schedules.some(ot => ot && ot.date && String(ot.date).substring(0, 10) === dateStr));
+          };
+
+          // Unpaid classes of ONE group. The second group is billed on its own: a payment tagged with that group
+          // (or an untagged one for a day the main group has no class) pays it.
+          const countUnpaidForGroup = (groupCode, isSecondary) => {
           const groupData = schedulesByGroup.get(groupCode) || {};
           const scheduleStr = String(groupData.schedule || '');
           const oneTimeSchedules = Array.isArray(groupData.one_time_schedules) ? groupData.one_time_schedules : [];
@@ -4731,17 +5023,24 @@
             }
           });
 
-          const manualEnrollDates = manualEnrollByStudent.get(sid) || new Set();
-          if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0) return;
+          const manualEnrollDates = isSecondary ? new Set() : (manualEnrollByStudent.get(sid) || new Set());
+          if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0) return 0;
 
-          let studentStartStr = student.start_date ? String(student.start_date).split('T')[0] : null;
+          let studentStartStr = isSecondary
+            ? (student.secondaryGroupSince || (student.start_date ? String(student.start_date).split('T')[0] : null))
+            : (student.start_date ? String(student.start_date).split('T')[0] : null);
           if (!studentStartStr && student.created_at) {
             studentStartStr = String(student.created_at).split('T')[0];
           }
           if (!studentStartStr || studentStartStr < FLOOR) studentStartStr = FLOOR;
 
           const skippedDates = skippedByGroup.get(groupCode) || new Set();
-          const paidDates = paidByStudent.get(sid) || new Set();
+          const paidDates = isSecondary
+            ? new Set([
+                ...(secondaryPaidByStudent.get(sid) || []),
+                ...Array.from(paidByStudent.get(sid) || []).filter(d => !primaryMeetsOn(d))
+              ])
+            : (paidByStudent.get(sid) || new Set());
           const absentDates = absencesByStudent.get(sid) || new Set();
           const ignoredDates = ignoredByStudent.get(sid) || new Set();
           const visibilityHistory = visibilityByStudent.get(sid) || [];
@@ -4801,6 +5100,11 @@
             if (paidDates.has(dateStr)) return;
             unpaidCount++;
           });
+          return unpaidCount;
+          };
+
+          let unpaidCount = countUnpaidForGroup(primaryGroupCode, false);
+          if (student.secondaryGroupCode) unpaidCount += countUnpaidForGroup(student.secondaryGroupCode, true);
 
           const debt = unpaidCount * pricePerClass;
           if (debt > 0) {
@@ -4839,7 +5143,7 @@
         const sourceStudents = getCurrentSourceStudents();
         filteredStudents = sourceStudents.filter(student => {
           const key = student.groupCode || '__none__';
-          return key === groupCode;
+          return key === groupCode || student.secondaryGroupCode === groupCode;
         });
         currentlyRenderedCount = 30;
         renderStudentCards();
@@ -5353,7 +5657,8 @@
               if (normalizedCode) return false;
             } else {
               const studentGroup = getGroupLetter(normalizedCode);
-              if (studentGroup !== groupFilter) return false;
+              const secondaryGroup = student.secondaryGroupCode ? getGroupLetter(student.secondaryGroupCode) : '';
+              if (studentGroup !== groupFilter && secondaryGroup !== groupFilter) return false;
             }
           }
           
@@ -5380,7 +5685,7 @@
           // Group stack drill-in filter
           if (!allStudentsMode && currentViewMode === 'group' && selectedStackGroup) {
             const key = student.groupCode || '__none__';
-            if (key !== selectedStackGroup) return false;
+            if (key !== selectedStackGroup && student.secondaryGroupCode !== selectedStackGroup) return false;
           }
 
           return true;
@@ -7161,7 +7466,7 @@
             student.email.toLowerCase().includes(searchTerm);
           
           const matchesGroup = !groupFilter || 
-            (groupFilter === 'no-group' ? !student.groupCode : student.groupCode === groupFilter);
+            (groupFilter === 'no-group' ? !student.groupCode : (student.groupCode === groupFilter || student.secondaryGroupCode === groupFilter));
           
           return matchesSearch && matchesGroup;
         });
@@ -7220,7 +7525,7 @@
             student.name.toLowerCase().includes(searchTerm) || 
             student.email.toLowerCase().includes(searchTerm);
           const matchesGroup = !groupFilter || 
-            (groupFilter === 'no-group' ? !student.groupCode : student.groupCode === groupFilter);
+            (groupFilter === 'no-group' ? !student.groupCode : (student.groupCode === groupFilter || student.secondaryGroupCode === groupFilter));
           return matchesSearch && matchesGroup;
         });
         
@@ -7258,7 +7563,7 @@
             s.name.toLowerCase().includes(searchTerm) || 
             s.email.toLowerCase().includes(searchTerm);
           const matchesGroup = !groupFilter || 
-            (groupFilter === 'no-group' ? !s.groupCode : s.groupCode === groupFilter);
+            (groupFilter === 'no-group' ? !s.groupCode : (s.groupCode === groupFilter || s.secondaryGroupCode === groupFilter));
           return matchesSearch && matchesGroup;
         });
         
@@ -7280,7 +7585,7 @@
             student.name.toLowerCase().includes(searchTerm) || 
             student.email.toLowerCase().includes(searchTerm);
           const matchesGroup = !groupFilter || 
-            (groupFilter === 'no-group' ? !student.groupCode : student.groupCode === groupFilter);
+            (groupFilter === 'no-group' ? !student.groupCode : (student.groupCode === groupFilter || student.secondaryGroupCode === groupFilter));
           return matchesSearch && matchesGroup;
         });
 
@@ -7591,7 +7896,8 @@
         document.getElementById('modalAvatar').textContent = s.name ? s.name.charAt(0).toUpperCase() : '?';
         document.getElementById('modalName').textContent = s.name || '—';
         document.getElementById('modalNameInput').value = s.name || '';
-        document.getElementById('modalGroup').textContent = formatGroupDisplay(s.groupCode || s.group || '') || 'No Group';
+        document.getElementById('modalGroup').textContent = formatStudentGroupsDisplay(s) || 'No Group';
+        renderSecondaryGroupButtons();
         document.getElementById('modalPrice').textContent = formatPrice(s.price_per_class);
         document.getElementById('modalCreditDisplay').textContent = `$${s.balance || 0}`;
 
@@ -7899,6 +8205,20 @@
             await customAlert('Inactive Group', `Group ${normalizedLetter} is not active in Group Manager.`);
             return;
           }
+
+          // A student's main and second group must differ and must never overlap in time
+          const secondaryCode = canonicalizeGroupCode(currentStudent?.secondaryGroupCode || '');
+          if (currentStudent && secondaryCode) {
+            if (normalizedLetter === secondaryCode) {
+              await customAlert('Already Second Group', `Group ${normalizedLetter} is already ${currentStudent.name}'s second group. Remove it as the second group first.`);
+              return;
+            }
+            const conflict = await findGroupScheduleConflict(normalizedLetter, secondaryCode);
+            if (conflict) {
+              await customAlert('Schedules Overlap', `${currentStudent.name} cannot be in both groups: ${conflict}.`, 'error');
+              return;
+            }
+          }
           
           // Remove active from all group buttons
           document.querySelectorAll('#groupButtons .group-btn').forEach(b => b.classList.remove('active'));
@@ -7907,12 +8227,13 @@
           if (currentStudent) {
             currentStudent.groupCode = normalizedLetter;
             currentStudent.group = formatGroupDisplay(normalizedLetter);
-            document.getElementById('modalGroup').textContent = currentStudent.group;
+            document.getElementById('modalGroup').textContent = formatStudentGroupsDisplay(currentStudent);
             console.log(`✅ Group changed to: ${currentStudent.group}`);
             
             const result = await saveStudent(currentStudent);
             console.log('✅ Save result:', result);
             
+            renderSecondaryGroupButtons();
             await renderStudentCards();
             console.log('✅ Cards rendered');
           } else {

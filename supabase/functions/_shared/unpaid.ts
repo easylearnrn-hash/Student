@@ -27,9 +27,14 @@ export interface Dataset {
 }
 
 export interface Outstanding {
+  /** Unpaid classes of the student's main group (and admin-added one-time classes). */
   dates: string[];
   price: number;
+  /** price × (main-group classes + second-group classes) */
   amount: number;
+  /** Second group (students.secondary_group_name) and its own unpaid classes; empty when the student has none. */
+  secondaryGroup: string | null;
+  secondaryDates: string[];
 }
 
 export interface Index {
@@ -239,6 +244,12 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
   }
 
   const ignored = new Set<string>();
+  // A payment tagged with the student's SECOND group must not mark their main-group class on the same date as paid.
+  const secondaryByStudent = new Map<string, string>();
+  for (const s of ds.students) {
+    const sg = secondaryGroupOf(s);
+    if (sg) secondaryByStudent.set(String(s.id), sg);
+  }
   for (const pr of ds.paymentRecords) {
     const isIgnored = String(pr.status || '').toLowerCase() === 'ignored' || String(pr.payment_method || '').toLowerCase() === 'ignored';
     for (const d of extractForClassDates(pr, pr.date)) {
@@ -249,10 +260,12 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
         continue;
       }
       const ids = bucket(date);
+      const isSecondaryTagged = !!(sidStr && pr.class_group && secondaryByStudent.get(sidStr) === String(pr.class_group));
       if (sidStr) {
-        ids.add(sidStr);
+        if (!isSecondaryTagged) ids.add(sidStr);
         if (pr.class_group) ids.add(`${sidStr}::${pr.class_group}`);
       }
+      if (isSecondaryTagged) continue;
       for (const n of [pr.student_name, pr.student_full_name, pr.student].filter(Boolean)) {
         const hit = nameToStudentIds.get(normalizeName(n));
         if (hit) hit.forEach((id) => ids.add(id));
@@ -264,7 +277,7 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
     const date = normalizeDateString(String(cp.applied_class_date || cp.class_date || '').split('T')[0]);
     if (!date || !cp.student_id) continue;
     const ids = bucket(date);
-    ids.add(String(cp.student_id));
+    if (!(cp.class_group && secondaryByStudent.get(String(cp.student_id)) === String(cp.class_group))) ids.add(String(cp.student_id));
     if (cp.class_group) ids.add(`${cp.student_id}::${cp.class_group}`);
   }
 
@@ -337,6 +350,12 @@ export function isFreeStudent(student: any): boolean {
   return typeof student?.notes === 'string' && student.notes.includes(FREE_STUDENT_MARKER);
 }
 
+/** The student's second group code (students.secondary_group_name), or '' when they have none. */
+export function secondaryGroupOf(student: any): string {
+  const code = String(student?.secondary_group_name ?? '').trim();
+  return code && code !== String(student?.group_name ?? '').trim() ? code : '';
+}
+
 export function getStudentClassPrice(ix: Index, student: any): number {
   const direct = Number(student.price_per_class ?? student.pricePerClass ?? student.pay_per_class);
   if (Number.isFinite(direct) && direct > 0) return direct;
@@ -374,6 +393,39 @@ export function getUnpaidClassDates(ix: Index, student: any, todayISO: string): 
 }
 
 /**
+ * Unpaid classes of the student's SECOND group. Billed separately from the main group, like a cross-group class:
+ * paid by a payment tagged with that group, or by an untagged one for a day the main group has no class.
+ * Counts from secondary_group_since (else start_date); cancelled days are the second group's own.
+ */
+export function getSecondaryUnpaidClassDates(ix: Index, student: any, todayISO: string): string[] {
+  const code = secondaryGroupOf(student);
+  if (!code) return [];
+  const group = ix.groupsByName.get(code);
+  if (!group) return [];
+  const primaryGroup = ix.groupsByName.get(String(student.group_name));
+
+  const startRaw = student.secondary_group_since || student.start_date;
+  const startStr = startRaw ? String(startRaw).split('T')[0] : null;
+  const oneTime = oneTimeDatesOf(group);
+  const primaryOneTime = primaryGroup ? oneTimeDatesOf(primaryGroup) : new Set<string>();
+  const out: string[] = [];
+
+  for (let d = PORTAL_FLOOR; d <= todayISO; d = addDays(d, 1)) {
+    if (startStr && d < startStr) continue;
+    if (!isScheduledClassDate(d, group) && !oneTime.has(d)) continue;
+    if (ix.skipped.has(`${d}-${code}`)) continue;
+    if (!isStudentActiveOnDate(ix, student, d)) continue;
+    if (ix.absent.has(`${d}-${student.id}`) || ix.ignored.has(`${d}-${student.id}`)) continue;
+
+    const ids = ix.paymentIndex.get(d);
+    const primaryMeets = !!primaryGroup && (isScheduledClassDate(d, primaryGroup) || primaryOneTime.has(d));
+    const paid = !!ids && (ids.has(`${student.id}::${code}`) || (!primaryMeets && ids.has(String(student.id))));
+    if (!paid) out.push(d);
+  }
+  return out;
+}
+
+/**
  * Same amount the Calendar's payment-reminder email uses: unpaid class dates × price per class,
  * with the per-student debt cutoff (start_date, never earlier than the portal floor).
  */
@@ -395,7 +447,15 @@ export function computeOutstanding(ix: Index, student: any, todayISO: string): O
     if (!hasPayment(ix, student.id, d) && !ix.absent.has(`${d}-${student.id}`)) dates.push(d);
   }
   dates.sort();
-  return { dates, price, amount: Math.round(dates.length * price * 100) / 100 };
+  const secondaryGroup = secondaryGroupOf(student);
+  const secondaryDates = secondaryGroup ? getSecondaryUnpaidClassDates(ix, student, todayISO) : [];
+  return {
+    dates,
+    price,
+    amount: Math.round((dates.length + secondaryDates.length) * price * 100) / 100,
+    secondaryGroup: secondaryGroup || null,
+    secondaryDates,
+  };
 }
 
 /** Students the Calendar's group reminders would consider (not paused / graduated / hidden / free). */

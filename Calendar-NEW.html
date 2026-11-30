@@ -1908,6 +1908,15 @@
             studentsByGroup.set(groupName, []);
           }
           studentsByGroup.get(groupName).push(student);
+
+          // Second recurring group: same roster treatment as the primary group
+          const secondaryGroupName = getSecondaryGroupName(student);
+          if (secondaryGroupName) {
+            if (!studentsByGroup.has(secondaryGroupName)) {
+              studentsByGroup.set(secondaryGroupName, []);
+            }
+            studentsByGroup.get(secondaryGroupName).push(student);
+          }
         });
         
         // Index absences for O(1) lookup
@@ -1980,12 +1989,18 @@
         });
         
         // Index payment_records table (treat excused as paid)
+        const secondaryGroupByStudentId = new Map();
+        studentsData.forEach(student => {
+          const sg = getSecondaryGroupName(student);
+          if (sg) secondaryGroupByStudentId.set(String(student.id), sg);
+        });
         paymentRecordsData.forEach(pr => {
           const forClassDates = extractForClassDates(pr, pr.date);
           const isIgnoredRecord = String(pr.status || '').toLowerCase() === 'ignored' || String(pr.payment_method || '').toLowerCase() === 'ignored';
           forClassDates.forEach(dateStr => {
             const normalizedDate = normalizeDateString(dateStr);
             const studentIdStr = pr.student_id ? String(pr.student_id) : '';
+            const isSecondaryTagged = !!(studentIdStr && pr.class_group && secondaryGroupByStudentId.get(studentIdStr) === String(pr.class_group));
 
             if (isIgnoredRecord && studentIdStr) {
               ignoredByDateStudent.set(`${normalizedDate}-${studentIdStr}`, true);
@@ -1999,13 +2014,17 @@
             const studentIds = paymentIndex.get(normalizedDate);
             
             if (studentIdStr) {
-              studentIds.add(studentIdStr);
+              // A record tagged with the student's SECONDARY group must not mark the
+              // student's primary-group class on the same date as paid.
+              if (!isSecondaryTagged) studentIds.add(studentIdStr);
               // Group-specific key so a cross-group one-time class's payment
               // status can be checked independently of the student's home group.
               if (pr.class_group) {
                 studentIds.add(`${studentIdStr}::${pr.class_group}`);
               }
             }
+
+            if (isSecondaryTagged) return;
             
             // ⚡ OPTIMIZED: Use name lookup instead of scanning all students
             const namesToCheck = [
@@ -2033,7 +2052,9 @@
             paymentIndex.set(normalizedDate, new Set());
           }
           if (cp.student_id) {
-            paymentIndex.get(normalizedDate).add(String(cp.student_id));
+            if (!(cp.class_group && secondaryGroupByStudentId.get(String(cp.student_id)) === String(cp.class_group))) {
+              paymentIndex.get(normalizedDate).add(String(cp.student_id));
+            }
             if (cp.class_group) {
               paymentIndex.get(normalizedDate).add(`${cp.student_id}::${cp.class_group}`);
             }
@@ -2209,18 +2230,23 @@
               ['paid', 'excused'].includes(String(pr.status || '').toLowerCase()) &&
               !['manual_enrollment', 'ignored'].includes(String(pr.payment_method || '').toLowerCase()) &&
               extractForClassDates(pr, pr.date).map(normalizeDateString).includes(normalizedDateStr));
+            // A recurring secondary group is also paid by other untagged payments for that day (e.g. automated Zelle/Venmo imports)
+            if (!hasPayment && groupContext === getSecondaryGroupName(student)) {
+              hasPayment = paymentIndex.has(normalizedDateStr) && paymentIndex.get(normalizedDateStr).has(String(studentId));
+            }
           }
         }
         
         // Check if payment is manual (from payment_records table with payment_method='cash')
         let isManual = false;
         let isCredit = false;
+        const secondaryGroup = student ? getSecondaryGroupName(student) : '';
         if (hasPayment) {
           const manualPayment = paymentRecordsData.find(pr => 
             String(pr.student_id) === String(studentId) && 
             normalizeDateString(pr.date) === normalizedDateStr &&
             pr.payment_method === 'cash' &&
-            (!isCrossGroup || pr.class_group === groupContext)
+            (isCrossGroup ? pr.class_group === groupContext : !(secondaryGroup && pr.class_group === secondaryGroup))
           );
           isManual = !!manualPayment;
 
@@ -2228,7 +2254,7 @@
             const creditPayment = creditPaymentsData.find(cp =>
               String(cp.student_id) === String(studentId) &&
               normalizeDateString(cp.applied_class_date || cp.class_date) === normalizedDateStr &&
-              (!isCrossGroup || cp.class_group === groupContext)
+              (isCrossGroup ? cp.class_group === groupContext : !(secondaryGroup && cp.class_group === secondaryGroup))
             );
             isCredit = !!creditPayment;
           }
@@ -2545,6 +2571,30 @@
         return sessions.some(session => session.day === dayName);
       }
 
+      // A student may be enrolled in a SECOND recurring group (students.secondary_group_name).
+      // Returns the bare group code, or '' when none / same as the primary group.
+      function getSecondaryGroupName(student) {
+        const sg = student && student.secondary_group_name ? String(student.secondary_group_name).trim() : '';
+        return sg && sg !== String(student.group_name || '').trim() ? sg : '';
+      }
+
+      // Display text for the student's group(s), e.g. "A" or "A + C".
+      function getStudentGroupsLabel(student) {
+        const sg = getSecondaryGroupName(student);
+        return sg ? `${student.group_name} + ${sg}` : `${student.group_name}`;
+      }
+
+      // Date (YYYY-MM-DD) from which classes of `groupName` count for this student.
+      // Secondary-group classes start at secondary_group_since, else start_date, else created_at.
+      function getStudentStartStrForGroup(student, groupName) {
+        if (groupName && getSecondaryGroupName(student) === groupName && student.secondary_group_since) {
+          return String(student.secondary_group_since).split('T')[0];
+        }
+        if (student.start_date) return student.start_date.split('T')[0];
+        if (student.created_at) return new Date(student.created_at).toISOString().split('T')[0];
+        return null;
+      }
+
       // A student can have an occurrence in a given group on a given date either
       // because it's their home group, OR because they were manually added
       // ("Add Student") to that group's class that day — these are NOT mutually
@@ -2552,6 +2602,7 @@
       // to a different group's one-time class on the same day).
       function studentHasOccurrenceInGroup(student, dateStr, group) {
         if (student.group_name === group.group_name) return true;
+        if (getSecondaryGroupName(student) === group.group_name) return true;
         const key = `${student.id}-${dateStr}`;
         return manualEnrollments.has(key) && manualEnrollmentGroup.get(key) === group.group_name;
       }
@@ -2762,12 +2813,7 @@
               studentsData.forEach(student => {
                 if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
                   // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = null;
-                  if (student.start_date) {
-                    studentStartStr = student.start_date.split('T')[0];
-                  } else if (student.created_at) {
-                    studentStartStr = new Date(student.created_at).toISOString().split('T')[0];
-                  }
+                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
                   if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                     return; // Skip this student for dates before creation
                   }
@@ -2855,19 +2901,14 @@
             // Include any students manually added to THIS group's date, even when
             // their own profile group differs.
             const crossGroupForThisGroup = crossGroupEnrollees
-              .filter(s => manualEnrollmentGroup.get(`${s.id}-${dateStr}`) === group.group_name && isStudentActiveOnDate(s, dateStr));
+              .filter(s => manualEnrollmentGroup.get(`${s.id}-${dateStr}`) === group.group_name && isStudentActiveOnDate(s, dateStr) && !groupStudents.includes(s));
 
             // Add a dot for each active student in the scheduled class
             [...groupStudents, ...crossGroupForThisGroup].forEach(student => {
               if (isFreeMarkedStudent(student)) return;
 
               // IMPORTANT: Only show classes after student's creation date
-              let studentStartStr = null;
-              if (student.start_date) {
-                studentStartStr = student.start_date.split('T')[0];
-              } else if (student.created_at) {
-                studentStartStr = new Date(student.created_at).toISOString().split('T')[0];
-              }
+              let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
               if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                 return; // Skip this student for dates before creation
               }
@@ -3061,12 +3102,7 @@
               studentsData.forEach(student => {
                 if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
                   // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = null;
-                  if (student.start_date) {
-                    studentStartStr = student.start_date.split('T')[0];
-                  } else if (student.created_at) {
-                    studentStartStr = new Date(student.created_at).toISOString().split('T')[0];
-                  }
+                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name);
                   if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
                     return; // Skip this student for dates before creation
                   }
@@ -3162,13 +3198,19 @@
               occurrences.push({ group: overrideGroup, isManualHere: true });
             }
           }
+          // Recurring second group: one occurrence per scheduled class (unless already added by a manual add above)
+          const secondaryGroupName = getSecondaryGroupName(student);
+          if (secondaryGroupName && !occurrences.some(o => o.group.group_name === secondaryGroupName)) {
+            const secondaryGroup = groupsData.find(g => g.group_name === secondaryGroupName);
+            if (secondaryGroup && isScheduledClassDate(dateStr, secondaryGroup)) {
+              occurrences.push({ group: secondaryGroup, isManualHere: false });
+            }
+          }
 
           occurrences.forEach(({ group, isManualHere }) => {
             // IMPORTANT: Only show classes after the student's start (start_date, else creation date), same as the dots
             // (unless admin manually enrolled them via "Add Student to Class")
-            const studentStartStr = student.start_date
-              ? student.start_date.split('T')[0]
-              : (student.created_at ? new Date(student.created_at).toISOString().split('T')[0] : null);
+            const studentStartStr = getStudentStartStrForGroup(student, group.group_name);
             if (studentStartStr && dateStr < studentStartStr && !isManualHere) {
               return;
             }
@@ -4109,8 +4151,15 @@
         
         // Find current student index
         currentStudentIndex = allStudentsOnDate.findIndex(s => 
-          s.studentId === studentData.studentId
+          s.studentId === studentData.studentId && (!studentData.groupName || s.groupName === studentData.groupName)
         );
+
+        // A student can appear once per group on the same date; fall back to any match
+        if (currentStudentIndex === -1) {
+          currentStudentIndex = allStudentsOnDate.findIndex(s =>
+            s.studentId === studentData.studentId
+          );
+        }
         
         if (currentStudentIndex === -1) {
           currentStudentIndex = 0;
@@ -4189,7 +4238,9 @@
         const container = document.getElementById('studentQuickActions');
         if (!container) return;
 
-        const { studentId, studentName, classDate, price, balance, status } = data;
+        const { studentId, studentName, classDate, price, balance, status, groupName } = data;
+        // Group code so cross-group / secondary-group classes are tagged with class_group
+        const groupArg = groupName ? `,'${groupName}'` : '';
         const canApplyCredit = (parseFloat(balance) || 0) >= (parseFloat(price) || 0);
 
         // ── SVG icons (Feather-style, stroke-based) ──
@@ -4210,7 +4261,7 @@
           // Excused rows must always expose the reverse action.
           html = `
             ${emailBtn}
-            <button class="action-btn excused" onclick="unmarkExcused(${studentId},'${classDate}')">
+            <button class="action-btn excused" onclick="unmarkExcused(${studentId},'${classDate}'${groupArg})">
               <span class="action-btn-icon">↩️</span><span>Unexcuse</span>
             </button>`;
         } else if (status === 'ignored') {
@@ -4227,12 +4278,12 @@
           // Unpaid / scheduled — full action set
           const creditLabel = canApplyCredit ? 'Apply Credit' : 'Add Credit';
           const creditAction = canApplyCredit
-            ? `applyFromCredit(${studentId},'${classDate}',${price})`
+            ? `applyFromCredit(${studentId},'${classDate}',${price}${groupArg})`
             : `addCredit()`;
 
           html = `
             ${emailBtn}
-            <button class="action-btn excused" onclick="markExcused(${studentId},'${classDate}')">
+            <button class="action-btn excused" onclick="markExcused(${studentId},'${classDate}'${groupArg})">
               <span class="action-btn-icon">${icon.excuse}</span><span>Excuse</span>
             </button>
             <button class="action-btn absent" onclick="markAsAbsent()">
@@ -4242,7 +4293,7 @@
               <span class="action-btn-icon">${icon.ignore}</span><span>Ignore</span>
             </button>
             <div class="quick-actions-pair">
-              <button class="action-btn cash" onclick="markPaidManually(${studentId},'${classDate}',${price},'${studentName}')">
+              <button class="action-btn cash" onclick="markPaidManually(${studentId},'${classDate}',${price},'${studentName}'${groupArg})">
                 <span class="action-btn-icon">${icon.cash}</span><span>Cash</span>
               </button>
               <button class="action-btn credit" onclick="${creditAction}">
@@ -4616,14 +4667,15 @@
         }
       }
 
-      async function unmarkExcused(studentId, dateStr) {
+      async function unmarkExcused(studentId, dateStr, groupName) {
         try {
           const student = studentsData.find(s => s.id === studentId);
           if (!student) {
             showCalToast('❌ Student not found', 'error');
             return;
           }
-
+          // Same rule as markExcused: only a class of another group (e.g. the second group) is tagged with class_group
+          const isCrossGroup = !!(groupName && groupName !== student.group_name);
           const confirmed = await showConfirmDialog(
             'Unexcuse Payment?',
             `
@@ -4638,12 +4690,14 @@
           );
           if (!confirmed) return;
 
-          const { error } = await supabaseClient
+          let deleteQuery = supabaseClient
             .from('payment_records')
             .delete()
             .eq('student_id', studentId)
             .eq('date', dateStr)
             .eq('payment_method', 'excused');
+          deleteQuery = isCrossGroup ? deleteQuery.eq('class_group', groupName) : deleteQuery.is('class_group', null);
+          const { error } = await deleteQuery;
 
           if (error) {
             console.error('❌ Error removing paid status:', error);
@@ -4651,7 +4705,8 @@
             return;
           }
 
-          paymentRecordsData = paymentRecordsData.filter(pr => !(String(pr.student_id) === String(studentId) && String(pr.date).startsWith(dateStr) && pr.payment_method === 'excused'));
+          paymentRecordsData = paymentRecordsData.filter(pr => !(String(pr.student_id) === String(studentId) && String(pr.date).startsWith(dateStr) && pr.payment_method === 'excused' &&
+            (isCrossGroup ? pr.class_group === groupName : !pr.class_group)));
           
           // Revert student balance so Debt increases again
           const price = getStudentClassPrice(student);
@@ -4680,15 +4735,22 @@
         }
       }
 
-      function getUnpaidClassDates(student) {
-        const group = groupsData.find(g => g.group_name === student.group_name);
+      // groupCode (optional): compute the unpaid dates of the student's SECONDARY group.
+      // Omitted → the primary group, exactly as before.
+      function getUnpaidClassDates(student, groupCode) {
+        const secondaryGroupName = getSecondaryGroupName(student);
+        const isSecondary = !!(groupCode && secondaryGroupName && groupCode === secondaryGroupName);
+        if (groupCode && !isSecondary) return [];
+        const group = groupsData.find(g => g.group_name === (isSecondary ? secondaryGroupName : student.group_name));
         if (!group) return [];
 
         // Floor at May 1 2026 to avoid scanning all of history.
         const ABSOLUTE_FLOOR = new Date('2026-05-01');
         
         let _startStr = null;
-        if (student.start_date) {
+        if (isSecondary && student.secondary_group_since) {
+            _startStr = String(student.secondary_group_since).split('T')[0];
+        } else if (student.start_date) {
             _startStr = student.start_date.split('T')[0];
         }
         // Note: created_at is NOT used as a fallback — calendar dot logic only uses start_date,
@@ -4713,18 +4775,24 @@
           const dateStr = d.toISOString().split('T')[0];
           if (dateStr > todayISO) break;
           
-          if (_startStr && dateStr < _startStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) continue;
+          // Manual adds: a recurring secondary group only counts adds made to that group; the primary
+          // pass leaves out adds made to the secondary group (counted by the secondary pass).
+          const enrollKey = `${student.id}-${dateStr}`;
+          const hasEnroll = manualEnrollments.has(enrollKey);
+          const enrolledInSecondary = !!(hasEnroll && secondaryGroupName && manualEnrollmentGroup.get(enrollKey) === secondaryGroupName);
+
+          if (_startStr && dateStr < _startStr && !(isSecondary ? enrolledInSecondary : hasEnroll)) continue;
 
           const isWeeklyClass = isScheduledClassDate(dateStr, group);
           const isOneTimeClass = oneTimeDates.has(dateStr);
-          const isManuallyEnrolled = manualEnrollments.has(`${student.id}-${dateStr}`);
+          const isManuallyEnrolled = isSecondary ? enrolledInSecondary : (hasEnroll && !enrolledInSecondary);
           if (!isWeeklyClass && !isOneTimeClass && !isManuallyEnrolled) continue;
           if (isClassSkippedCached(dateStr, group.group_name)) continue;
           // Dates while the student was paused/hidden (per student_visibility_history)
           // are not expected to be paid — matches student-portal's calculateUnpaidFromSchedule.
           if (!isStudentActiveOnDate(student, dateStr)) continue;
 
-          const paymentInfo = hasPaymentCached(student.id, dateStr, student);
+          const paymentInfo = hasPaymentCached(student.id, dateStr, student, isSecondary ? secondaryGroupName : undefined);
           const hasAbsence = isAbsentCached(dateStr, student.id);
           // Ignored dates (admin clicked "Ignore" on that class) are excluded from debt
           if (!paymentInfo.hasPayment && !hasAbsence && !isIgnoredCached(dateStr, student.id)) {
@@ -4782,11 +4850,17 @@
 
           const listItems = students.map(s => {
             const dates = Array.isArray(s.unpaidDates) ? s.unpaidDates : [];
-            const dateRows = dates.length > 0
+            const secondaryDates = Array.isArray(s.secondaryUnpaidDates) ? s.secondaryUnpaidDates : [];
+            const dateRows = (dates.length > 0 || secondaryDates.length > 0)
               ? dates.map((dateStr) => `
                   <label style="display:flex;align-items:center;gap:8px;padding:6px 0;color:rgba(255,255,255,0.82);font-size:12px;cursor:pointer;">
                     <input type="checkbox" data-date-student-id="${s.id}" data-date="${dateStr}" checked style="accent-color:#10b981;">
                     <span>${formatDateForLabel(dateStr)} <span style="color:rgba(255,255,255,0.55);">(${dateStr})</span></span>
+                  </label>
+                `).join('') + secondaryDates.map((dateStr) => `
+                  <label style="display:flex;align-items:center;gap:8px;padding:6px 0;color:rgba(255,255,255,0.82);font-size:12px;cursor:pointer;">
+                    <input type="checkbox" data-date-student-id="${s.id}" data-date="${dateStr}" data-group="${s.secondaryGroupName}" checked style="accent-color:#10b981;">
+                    <span>${formatDateForLabel(dateStr)} <span style="color:rgba(255,255,255,0.55);">(${dateStr}) • Group ${s.secondaryGroupName}</span></span>
                   </label>
                 `).join('')
               : '<div style="color:rgba(255,255,255,0.55);font-size:12px;padding:4px 0;">No unpaid dates found (ledger-only debt).</div>';
@@ -4879,14 +4953,14 @@
               .map(cb => parseInt(cb.dataset.studentId, 10));
 
             const selectedDatesByStudent = new Map();
+            const selectedSecondaryDatesByStudent = new Map();
             selectedIds.forEach(studentId => {
-              const selectedDates = dateCheckboxesForStudent(studentId)
-                .filter(cb => cb.checked)
-                .map(cb => cb.dataset.date);
-              selectedDatesByStudent.set(studentId, selectedDates);
+              const checkedDateCbs = dateCheckboxesForStudent(studentId).filter(cb => cb.checked);
+              selectedDatesByStudent.set(studentId, checkedDateCbs.filter(cb => !cb.dataset.group).map(cb => cb.dataset.date));
+              selectedSecondaryDatesByStudent.set(studentId, checkedDateCbs.filter(cb => cb.dataset.group).map(cb => cb.dataset.date));
             });
             overlay.remove();
-            resolve({ selectedIds, selectedDatesByStudent });
+            resolve({ selectedIds, selectedDatesByStudent, selectedSecondaryDatesByStudent });
           };
         });
       }
@@ -4897,39 +4971,46 @@
 
         const unpaidStudents = [];
         const unpaidDatesByStudent = new Map();
+        const unpaidSecondaryDatesByStudent = new Map();
 
         studentsData.forEach(student => {
           if (!student.group_name || student.status === 'paused' || student.status === 'graduated') return;
           if (student.show_in_grid === false || student.show_in_grid === 'false') return;
 
           const unpaidDates = getUnpaidClassDates(student);
+          const secondaryGroupName = getSecondaryGroupName(student);
+          const secondaryUnpaidDates = secondaryGroupName ? getUnpaidClassDates(student, secondaryGroupName) : [];
           const currentBalance = parseFloat(student.balance || 0);
           // Treat any non-zero balance as potential debt (abs value)
           // The portal uses negative=debt, but historical data may vary — zero it out regardless
           const ledgerDebt = Math.abs(currentBalance);
           
-          if (unpaidDates.length === 0 && ledgerDebt === 0) return;
+          if (unpaidDates.length === 0 && secondaryUnpaidDates.length === 0 && ledgerDebt === 0) return;
 
           const pricePerClass = getStudentClassPrice(student);
+          const totalUnpaidClasses = unpaidDates.length + secondaryUnpaidDates.length;
           
-          let unpaidAmount = unpaidDates.length * pricePerClass;
-          let unpaidCount = unpaidDates.length;
+          let unpaidAmount = totalUnpaidClasses * pricePerClass;
+          let unpaidCount = totalUnpaidClasses;
 
           // If the ledger indicates larger debt than visible unpaid classes (e.g. from past months)
           // or they have no visible unpaid classes but still have a negative balance
           if (ledgerDebt > unpaidAmount) {
             unpaidAmount = ledgerDebt;
-            unpaidCount = pricePerClass > 0 ? Math.ceil(unpaidAmount / pricePerClass) : unpaidDates.length || 1;
+            unpaidCount = pricePerClass > 0 ? Math.ceil(unpaidAmount / pricePerClass) : totalUnpaidClasses || 1;
           }
 
           unpaidDatesByStudent.set(student.id, unpaidDates);
+          unpaidSecondaryDatesByStudent.set(student.id, secondaryUnpaidDates);
           unpaidStudents.push({
             id: student.id,
             name: student.name,
-            group_name: student.group_name,
+            group_name: getStudentGroupsLabel(student),
             unpaidCount: unpaidCount,
             unpaidAmount: unpaidAmount,
-            unpaidDates: unpaidDates
+            unpaidDates: unpaidDates,
+            secondaryUnpaidDates: secondaryUnpaidDates,
+            secondaryGroupName: secondaryGroupName
           });
         });
 
@@ -4943,6 +5024,7 @@
 
         const selectedIds = selection.selectedIds;
         const selectedDatesByStudent = selection.selectedDatesByStudent || new Map();
+        const selectedSecondaryDatesByStudent = selection.selectedSecondaryDatesByStudent || new Map();
 
         const records = [];
         const balanceAdjustments = new Map();
@@ -4953,7 +5035,15 @@
           const selectedDateSet = new Set(selectedDates);
           const dates = availableDates.filter(dateStr => selectedDateSet.has(dateStr));
 
-          if (dates.length === 0) return;
+          const secondaryStudent = studentsData.find(s => s.id === studentId);
+          const secondaryGroupName = secondaryStudent ? getSecondaryGroupName(secondaryStudent) : '';
+          const availableSecondaryDates = unpaidSecondaryDatesByStudent.get(studentId) || [];
+          const selectedSecondaryDateSet = new Set(selectedSecondaryDatesByStudent.get(studentId) || []);
+          const secondaryDates = secondaryGroupName
+            ? availableSecondaryDates.filter(dateStr => selectedSecondaryDateSet.has(dateStr))
+            : [];
+
+          if (dates.length === 0 && secondaryDates.length === 0) return;
 
           const today = new Date(); today.setHours(0,0,0,0);
           
@@ -4969,8 +5059,21 @@
             });
           });
 
+          secondaryDates.forEach(dateStr => {
+            if (hasPaymentCached(studentId, dateStr, secondaryStudent, secondaryGroupName).hasPayment) return;
+            records.push({
+              student_id: studentId,
+              date: dateStr,
+              amount: 0,
+              status: 'paid',
+              payment_method: 'excused',
+              notes: 'Bulk excused payment (Calendar)',
+              class_group: secondaryGroupName
+            });
+          });
+
           // Only count past/today dates for balance adjustment — future classes have no debt yet
-          const pastCount = dates.filter(dateStr => {
+          const pastCount = dates.concat(secondaryDates).filter(dateStr => {
             const d = new Date(dateStr + 'T00:00:00');
             return d <= today;
           }).length;
@@ -5077,7 +5180,7 @@
               border-bottom: 1px solid rgba(255,255,255,0.05);
               color: rgba(255,255,255,0.85); font-size: 14px; transition: background 0.15s;
             ">
-              ${s.name}${s.group_name ? ` <span style="color:rgba(255,255,255,0.4);font-size:12px;">— Group ${s.group_name}</span>` : ''}
+              ${s.name}${s.group_name ? ` <span style="color:rgba(255,255,255,0.4);font-size:12px;">— Group ${getStudentGroupsLabel(s)}</span>` : ''}
             </div>
           `).join('');
 
@@ -5296,7 +5399,7 @@
 
           // Auto-send payment receipt (fire-and-forget — never blocks UI)
           if (insertedData && insertedData[0]) {
-            sendPaymentReceiptEmail(student, dateStr, paymentAmount, insertedData[0].id).catch(() => {});
+            sendPaymentReceiptEmail(student, dateStr, paymentAmount, insertedData[0].id, getSecondaryGroupName(student) === groupName ? groupName : undefined).catch(() => {});
           }
         } catch (err) {
           console.error('❌ Error marking paid:', err);
@@ -5317,6 +5420,7 @@
           const normalizedDate = normalizeDateString(dateStr);
           const student = studentsData.find(s => s.id === studentId);
           const isCrossGroup = !!(groupName && student && groupName !== student.group_name);
+          const secondaryGroupName = student ? getSecondaryGroupName(student) : '';
 
           // Find the cash payment record to delete (scoped to this group when
           // the class is a cross-group one-time occurrence)
@@ -5324,7 +5428,7 @@
             String(pr.student_id) === String(studentId) &&
             normalizeDateString(pr.date) === normalizedDate &&
             pr.payment_method === 'cash' &&
-            (!isCrossGroup || pr.class_group === groupName)
+            (isCrossGroup ? pr.class_group === groupName : !(secondaryGroupName && pr.class_group === secondaryGroupName))
           );
 
           if (!record) {
@@ -5376,6 +5480,7 @@
           const student = studentsData.find(s => s.id === studentId);
           if (!student) return;
           const isCrossGroup = !!(groupName && groupName !== student.group_name);
+          const secondaryGroupName = getSecondaryGroupName(student);
 
           const confirmed = await showConfirmDialog(
             'Undo Credit Payment',
@@ -5388,7 +5493,7 @@
           const record = creditPaymentsData.find(cp =>
             String(cp.student_id) === String(studentId) &&
             normalizeDateString(cp.applied_class_date || cp.class_date) === normalizedDate &&
-            (!isCrossGroup || cp.class_group === groupName)
+            (isCrossGroup ? cp.class_group === groupName : !(secondaryGroupName && cp.class_group === secondaryGroupName))
           );
 
           if (!record) {
@@ -5639,9 +5744,20 @@
         });
       }
 
+      // True when the student's home (primary) group has a class on dateStr (weekly or one-time).
+      function homeGroupMeetsOnDate(student, dateStr) {
+        const homeGroup = groupsData.find(g => g.group_name === student.group_name);
+        if (!homeGroup) return false;
+        return isScheduledClassDate(dateStr, homeGroup) ||
+          (Array.isArray(homeGroup.one_time_schedules) && homeGroup.one_time_schedules.some(ot => ot && ot.date && String(ot.date).substring(0, 10) === dateStr));
+      }
+
       // Every real payment that covers `dateStr` for this student. Excused / ignored / enrollment rows are not payments.
       function findMovableSources(student, groupName, dateStr) {
         const sid = String(student.id);
+        // For the secondary group only payments that count for it (same rules as hasPaymentCached) are movable
+        const isSecondary = getSecondaryGroupName(student) === groupName;
+        const homeMeets = isSecondary ? homeGroupMeetsOnDate(student, dateStr) : false;
         const sources = [];
         paymentRecordsData.forEach(pr => {
           if (String(pr.student_id) !== sid) return;
@@ -5649,14 +5765,17 @@
           if (String(pr.status || '').toLowerCase() !== 'paid') return;
           if (['excused', 'ignored', 'manual_enrollment'].includes(String(pr.payment_method || '').toLowerCase())) return;
           if (pr.class_group && String(pr.class_group) !== String(groupName)) return;
+          if (isSecondary && !pr.class_group && homeMeets) return;
           sources.push({ type: 'record', row: pr });
         });
         creditPaymentsData.forEach(cp => {
           if (String(cp.student_id) !== sid) return;
           if (normalizeDateString(cp.applied_class_date || cp.class_date) !== dateStr) return;
           if (cp.class_group && String(cp.class_group) !== String(groupName)) return;
+          if (isSecondary && !cp.class_group) return;
           sources.push({ type: 'credit', row: cp });
         });
+        if (isSecondary) return sources;
         paymentsData.forEach(p => {
           if (!paymentBelongsToStudent(p, student)) return;
           const dates = extractForClassDates(p, p.date).map(normalizeDateString);
@@ -5690,7 +5809,7 @@
           if (!isStudentActiveOnDate(student, d)) continue;
           if (isAbsentCached(d, student.id) || isIgnoredCached(d, student.id)) continue;
           if (usedTargets.has(d)) continue;
-          if (hasPaymentCached(student.id, d, student).hasPayment) continue;
+          if (hasPaymentCached(student.id, d, student, getSecondaryGroupName(student) === groupName ? groupName : undefined).hasPayment) continue;
           return d;
         }
         return null;
@@ -6411,6 +6530,7 @@
 
         const unpaidClassDetails = [];
         let unpaidAmountFromCalendar = 0;
+        const secondaryGroupName = getSecondaryGroupName(student);
 
           try {
             const group = groupsData.find(g => g.group_name === student.group_name);
@@ -6432,6 +6552,8 @@
                 const d = key.substring(firstDash + 1);
                 if (String(sid) !== String(student.id)) return;
                 if (unpaidDates.includes(d)) return;
+                // Adds made to the secondary group are handled by the secondary pass below
+                if (secondaryGroupName && manualEnrollmentGroup.get(key) === secondaryGroupName) return;
                 const paymentInfo = hasPaymentCached(student.id, d, student);
                 const isAbsent = isAbsentCached(d, student.id);
                 if (!paymentInfo.hasPayment && !isAbsent) {
@@ -6456,6 +6578,36 @@
 
                 unpaidAmountFromCalendar += pricePerClass;
               }
+            }
+
+            // Second recurring group: each of its unpaid classes is billed separately
+            const secondaryGroup = secondaryGroupName ? groupsData.find(g => g.group_name === secondaryGroupName) : null;
+            if (secondaryGroup) {
+              const PORTAL_FLOOR = '2026-05-01';
+              let SECONDARY_CUTOFF_STR = student.secondary_group_since
+                ? String(student.secondary_group_since).split('T')[0]
+                : (student.start_date ? student.start_date.split('T')[0] : null);
+              if (!SECONDARY_CUTOFF_STR || SECONDARY_CUTOFF_STR < PORTAL_FLOOR) SECONDARY_CUTOFF_STR = PORTAL_FLOOR;
+              getUnpaidClassDates(student, secondaryGroupName)
+                .filter(d => d >= SECONDARY_CUTOFF_STR || manualEnrollments.has(`${student.id}-${d}`))
+                .forEach(dateStr => {
+                  const formattedDate = new Date(dateStr + 'T12:00:00').toLocaleDateString('en-US', {
+                    weekday: 'long',
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                  });
+
+                  unpaidClassDetails.push({
+                    date: dateStr,
+                    formattedDate: `${formattedDate} (Group ${secondaryGroupName})`,
+                    amount: pricePerClass,
+                    group: secondaryGroupName
+                  });
+
+                  unpaidAmountFromCalendar += pricePerClass;
+                });
+              unpaidClassDetails.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
             }
 
             console.log('💰 Found unpaid classes from calendar logic:', {
@@ -6577,7 +6729,7 @@
          PAYMENT RECEIPT — auto-send on cash payment recorded
          Called fire-and-forget; never blocks the payment flow.
       ───────────────────────────────────────────────────────── */
-      async function sendPaymentReceiptEmail(student, classDate, amount, paymentRecordId) {
+      async function sendPaymentReceiptEmail(student, classDate, amount, paymentRecordId, classGroup) {
         try {
           let cleanEmail = String(student.email || '').trim();
           if (cleanEmail.startsWith('[')) {
@@ -6601,7 +6753,7 @@
           const issuedDate = new Date().toLocaleDateString('en-US', {
             weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
           });
-          const groupText = student.group_name ? `Group ${student.group_name}` : 'ARNOMA Student';
+          const groupText = classGroup ? `Group ${classGroup}` : (student.group_name ? `Group ${student.group_name}` : 'ARNOMA Student');
           const year = new Date().getFullYear();
 
           const receiptHTML = `<!DOCTYPE html>
@@ -7491,8 +7643,8 @@
             try { const arr = JSON.parse(email); if (Array.isArray(arr) && arr.length) email = String(arr[0]).trim(); } catch(_) {}
           }
           if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return false;
-          // Must have at least one actual unpaid class date
-          return getUnpaidClassDates(student).length > 0;
+          // Must have at least one actual unpaid class date (in THIS group, primary or secondary)
+          return getUnpaidClassDates(student, student.group_name === groupName ? undefined : groupName).length > 0;
         });
 
         if (groupStudents.length === 0) {
@@ -7873,7 +8025,14 @@
                   paymentIndex.set(normalizedDate, new Set());
                 }
                 if (pr.student_id) {
-                  paymentIndex.get(normalizedDate).add(String(pr.student_id));
+                  const prStudent = studentsData.find(s => String(s.id) === String(pr.student_id));
+                  const isSecondaryTagged = !!(pr.class_group && prStudent && getSecondaryGroupName(prStudent) === String(pr.class_group));
+                  if (!isSecondaryTagged) {
+                    paymentIndex.get(normalizedDate).add(String(pr.student_id));
+                  }
+                  if (pr.class_group) {
+                    paymentIndex.get(normalizedDate).add(`${pr.student_id}::${pr.class_group}`);
+                  }
                 }
               }
 
