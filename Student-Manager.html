@@ -3003,6 +3003,8 @@
 
       const DEFAULT_GROUP_CODES = ['A', 'B', 'C', 'D', 'E', 'F'];
       let activeGroupCodes = [...DEFAULT_GROUP_CODES];
+      // true once activeGroupCodes really came from the groups table (so those groups are known to exist)
+      let activeGroupsFromDb = false;
 
       async function loadActiveGroupsFromManager(forceRefresh = false) {
         if (!supabaseClient) {
@@ -3027,9 +3029,11 @@
             .filter(Boolean)));
 
           activeGroupCodes = normalized.length ? normalized : [...DEFAULT_GROUP_CODES];
+          activeGroupsFromDb = normalized.length > 0;
         } catch (err) {
           console.warn('⚠️ Failed to load active groups from Group Manager:', err);
           activeGroupCodes = [...DEFAULT_GROUP_CODES];
+          activeGroupsFromDb = false;
         }
 
         return activeGroupCodes;
@@ -3092,16 +3096,30 @@
         return Math.abs(sessionA.start - sessionB.start) < GROUP_CLASS_DURATION_MIN;
       }
 
+      // All group schedules in one small query, cached briefly and prefetched when a profile opens, so the
+      // overlap check on a click needs no network round trip.
+      const GROUP_SCHEDULES_TTL_MS = 2 * 60 * 1000;
+      const groupSchedulesCache = { at: 0, promise: null };
+      function loadAllGroupSchedules(force = false) {
+        if (!force && groupSchedulesCache.promise && Date.now() - groupSchedulesCache.at < GROUP_SCHEDULES_TTL_MS) {
+          return groupSchedulesCache.promise;
+        }
+        groupSchedulesCache.at = Date.now();
+        const promise = (async () => {
+          const { data, error } = await supabaseClient
+            .from('groups')
+            .select('group_name, schedule, one_time_schedules');
+          if (error) throw error;
+          return new Map((data || []).map(g => [canonicalizeGroupCode(g.group_name || ''), g]));
+        })();
+        groupSchedulesCache.promise = promise;
+        promise.catch(() => { if (groupSchedulesCache.promise === promise) { groupSchedulesCache.at = 0; groupSchedulesCache.promise = null; } });
+        return promise;
+      }
+
       // Returns a readable description of the first clash between two groups, or null when they never overlap.
       async function findGroupScheduleConflict(codeA, codeB) {
-        const wanted = [codeA, codeB];
-        const { data, error } = await supabaseClient
-          .from('groups')
-          .select('group_name, schedule, one_time_schedules')
-          .in('group_name', [...wanted, ...wanted.map(code => `Group ${code}`)]);
-        if (error) throw error;
-
-        const byCode = new Map((data || []).map(g => [canonicalizeGroupCode(g.group_name || ''), g]));
+        const byCode = await loadAllGroupSchedules();
         const todayISO = new Intl.DateTimeFormat('en-CA', {
           timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'
         }).format(new Date());
@@ -4094,8 +4112,15 @@
         const dates = Array.from(classDates).filter(activeOn).sort();
         if (dates.length === 0 || dryRun) return dates;
 
+        await insertKeptOldGroupDebtRows(student.id, oldGroupCode, dates);
+        return dates;
+      }
+
+      // Writes the "added to class" rows that keep a left group's unpaid classes as debt.
+      async function insertKeptOldGroupDebtRows(studentId, oldGroupCode, dates) {
+        if (!dates || dates.length === 0) return;
         const { error: insertError } = await supabaseClient.from('payment_records').insert(dates.map(date => ({
-          student_id: student.id,
+          student_id: studentId,
           date,
           amount: 0,
           status: 'unpaid',
@@ -4104,7 +4129,6 @@
           class_group: oldGroupCode
         })));
         if (insertError) throw insertError;
-        return dates;
       }
 
       async function carryForwardCancelledClassDays(student, oldGroupCode, newGroupCode) {
@@ -4231,13 +4255,15 @@
             timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'
           }).format(new Date());
           
-          // ✅ AUTO-CREATE GROUP: Ensure group exists in groups table when assigning to student
-          if (resolvedGroupCode && resolvedGroupCode.trim() !== '') {
-            await ensureGroupExists(resolvedGroupCode);
-          }
-          if (resolvedSecondaryCode) {
-            await ensureGroupExists(resolvedSecondaryCode);
-          }
+          // ✅ AUTO-CREATE GROUP: make sure the group exists in the groups table. Skipped (saves a network round trip on
+          // every save) when the group is already known from the groups table, which is the normal case.
+          const groupIsKnown = code => activeGroupsFromDb && activeGroupCodes.includes(code);
+          await Promise.all([
+            resolvedGroupCode && resolvedGroupCode.trim() !== '' && !groupIsKnown(resolvedGroupCode)
+              ? ensureGroupExists(resolvedGroupCode) : null,
+            resolvedSecondaryCode && !groupIsKnown(resolvedSecondaryCode)
+              ? ensureGroupExists(resolvedSecondaryCode) : null
+          ]);
 
           // 📌 GROUP CHANGE: note access the student already had is kept by the database trigger (see above).
           let movedFromGroupCode = null;
@@ -4340,6 +4366,22 @@
             show_in_grid_DB: studentData.show_in_grid
           });
 
+          // Leaving the second group: work out the unpaid classes to keep as debt WHILE the update runs.
+          // This only reads (dryRun), so nothing is written unless the update succeeds.
+          let keepSecondaryPromise = null;
+          if (removedSecondaryCode) {
+            keepSecondaryPromise = keepOldGroupDebtOnMove({
+              id: student.id,
+              name: student.name,
+              aliases: student.aliases,
+              notes: studentData.notes,
+              price_per_class: studentData.price_per_class,
+              created_at: student.created_at,
+              status: studentData.status
+            }, removedSecondaryCode, removedSecondarySince, true, resolvedGroupCode);
+            keepSecondaryPromise.catch(() => {}); // outcome is handled after the save
+          }
+
           let result;
           if (student.id) {
             // Update existing student
@@ -4393,12 +4435,14 @@
             let keptSecondaryDates = [];
             let keepSecondaryFailed = false;
             try {
-              keptSecondaryDates = await keepOldGroupDebtOnMove(result.data[0], removedSecondaryCode, removedSecondarySince, false, resolvedGroupCode);
+              keptSecondaryDates = await keepSecondaryPromise;
+              await insertKeptOldGroupDebtRows(student.id, removedSecondaryCode, keptSecondaryDates);
             } catch (e) {
               keepSecondaryFailed = true;
               console.warn('⚠️ keepOldGroupDebtOnMove (second group) failed:', e);
             }
-            await customAlert(
+            // Informational only: not awaited, so the screen refreshes immediately instead of waiting for "OK"
+            customAlert(
               'Second Group Removed',
               `${student.name} left Group ${removedSecondaryCode}. ` +
               (keepSecondaryFailed
@@ -7840,6 +7884,7 @@
         document.getElementById('modalNameInput').value = s.name || '';
         document.getElementById('modalGroup').textContent = formatStudentGroupsDisplay(s) || 'No Group';
         renderSecondaryGroupButtons();
+        loadAllGroupSchedules(true).catch(() => {}); // warm the overlap-check data while the admin reads the profile
         document.getElementById('modalPrice').textContent = formatPrice(s.price_per_class);
         document.getElementById('modalCreditDisplay').textContent = `$${s.balance || 0}`;
 

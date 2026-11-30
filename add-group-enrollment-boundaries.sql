@@ -304,3 +304,13 @@ USING (
 
 -- superseded by arnoma_student_group_joined
 DROP FUNCTION IF EXISTS public.arnoma_student_group_since(text, text, text, date, timestamptz);
+
+-- ---------- speed: let the leave-snapshot find a group's published rows without scanning every permission ----------
+CREATE INDEX IF NOT EXISTS idx_snp_group_code_published
+  ON public.student_note_permissions (public.arnoma_group_code(group_name), created_at)
+  WHERE student_id IS NULL AND is_accessible = true;
+CREATE INDEX IF NOT EXISTS idx_nfa_group_code_published
+  ON public.note_free_access (public.arnoma_group_code(group_letter), created_at)
+  WHERE access_type = 'group';
+ANALYZE public.student_note_permissions;
+ANALYZE public.note_free_access;
