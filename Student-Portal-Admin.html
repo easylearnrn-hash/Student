@@ -6547,7 +6547,7 @@
         const { data, error } = await supabaseClient
           .from('students')
           .select('id', { count: 'exact' })
-          .eq('group_name', groupName)
+          .or(`group_name.eq.${groupName},secondary_group_name.eq.${groupName}`)
           .eq('show_in_grid', true)
           .neq('status', 'paused')
           .neq('status', 'graduate')
@@ -6750,8 +6750,8 @@
       try {
         const { data: students, error } = await supabaseClient
           .from('students')
-          .select('id, name, email, price_per_class, balance, start_date')
-          .eq('group_name', groupName)
+          .select('id, name, email, price_per_class, balance, start_date, group_name, secondary_group_name, secondary_group_since')
+          .or(`group_name.eq.${groupName},secondary_group_name.eq.${groupName}`)
           .eq('show_in_grid', true)
           .neq('status', 'paused')
           .neq('status', 'graduate')
@@ -6849,8 +6849,11 @@
           const pricePerClass = parseFloat(s.price_per_class) || 0;
           if (pricePerClass === 0) { s._unpaidTotal = 0; return; }
 
-          const startFloor = s.start_date
-            ? (s.start_date.split('T')[0] > DEBT_FLOOR ? s.start_date.split('T')[0] : DEBT_FLOOR)
+          // A student in this group as their SECOND group owes from the day they joined it, not from their main-group start
+          const joinedAsSecond = String(s.secondary_group_name || '').trim() === groupName && String(s.group_name || '').trim() !== groupName;
+          const joinRaw = joinedAsSecond ? (s.secondary_group_since || s.start_date) : s.start_date;
+          const startFloor = joinRaw
+            ? (joinRaw.split('T')[0] > DEBT_FLOOR ? joinRaw.split('T')[0] : DEBT_FLOOR)
             : DEBT_FLOOR;
 
           const covered = coveredByStudent[s.id] || new Set();

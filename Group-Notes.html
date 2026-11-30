@@ -1347,6 +1347,14 @@
     // Make globally available
     window.createNotification = createNotification;
 
+    // A student is a current member of a group via group_name (primary) or secondary_group_name
+    function isStudentInGroup(student, groupLetter) {
+      const norm = (v) => String(v || '').replace(/^group\s*/i, '').trim().toUpperCase();
+      const target = norm(groupLetter);
+      if (!target || !student) return false;
+      return norm(student.group_name) === target || norm(student.secondary_group_name) === target;
+    }
+
     // ===== EMAIL NOTIFICATION FOR POSTED NOTES =====
     async function sendNotePostedEmail(groupName, noteTitle, noteCategory) {
       try {
@@ -1360,8 +1368,8 @@
         // Get all students in this specific group
         const { data: students, error: studentsError } = await supabaseClient
           .from('students')
-          .select('email, name, group_name')
-          .eq('group_name', groupLetter)
+          .select('email, name, group_name, secondary_group_name')
+          .or(`group_name.eq.${groupLetter},secondary_group_name.eq.${groupLetter}`)
           .eq('show_in_grid', true)
           .not('email', 'is', null);
 
@@ -4226,9 +4234,9 @@ Kind regards,
          
          const groupLetter = currentGroup.replace(/Group\s*/i, '').trim().toUpperCase();
          const groupStudents = allStudents.filter(s => {
-            if (!s.group_name) return false;
-            const sG = s.group_name.replace(/Group\s*/i, '').trim().toUpperCase();
-            return sG === groupLetter || s.group_name === currentGroup;
+            if (!s.group_name && !s.secondary_group_name) return false;
+            const sG = (s.group_name || '').replace(/Group\s*/i, '').trim().toUpperCase();
+            return sG === groupLetter || s.group_name === currentGroup || isStudentInGroup(s, groupLetter);
          }).sort((a,b) => (a.name || '').localeCompare(b.name || ''));
          
          const studentIds = groupStudents.map(s => s.id);
@@ -4375,10 +4383,10 @@ async function toggleNoteAccessDropdown(noteId, event, buttonEl) {
     const groupLetter = currentGroup.replace(/Group\s*/i, '').trim().toUpperCase();
     
     const groupStudents = allStudents.filter(s => {
-       if (!s.group_name) return false;
+       if (!s.group_name && !s.secondary_group_name) return false;
        if (s.status !== 'active') return false; // MUST show only active students
-       const sG = s.group_name.replace(/Group\s*/i, '').trim().toUpperCase();
-       return sG === groupLetter || s.group_name === currentGroup;
+       const sG = (s.group_name || '').replace(/Group\s*/i, '').trim().toUpperCase();
+       return sG === groupLetter || s.group_name === currentGroup || isStudentInGroup(s, groupLetter);
     }).sort((a,b) => (a.name || '').localeCompare(b.name || ''));
     
     const permission = permissions.find(p => p.note_id === noteId && p.group_name === currentGroup && !p.student_id);
@@ -4812,7 +4820,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: groupStudentsForGrant } = await supabaseClient
           .from('students')
           .select('id')
-          .eq('group_name', bareLetter);
+          .or(`group_name.eq.${bareLetter},secondary_group_name.eq.${bareLetter}`);
         const grantStudentIds = (groupStudentsForGrant || []).map(s => s.id);
         if (grantStudentIds.length > 0) {
           const { data: individualRows, error: individualError } = await supabaseClient
@@ -4890,7 +4898,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: groupStudentsForRevoke } = await supabaseClient
           .from('students')
           .select('id')
-          .eq('group_name', bareLetter);
+          .or(`group_name.eq.${bareLetter},secondary_group_name.eq.${bareLetter}`);
         const revokeStudentIds = (groupStudentsForRevoke || []).map(s => s.id);
         if (revokeStudentIds.length > 0) {
           const { error: revokeError } = await supabaseClient
@@ -5888,7 +5896,10 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
     async function getStudentAccessibleNoteIds(student) {
       const rawGroup = student.group_name || '';
       const bareLetter = rawGroup.replace(/Group\s*/i, '').trim().toUpperCase();
-      const groupNameVariants = Array.from(new Set([rawGroup, bareLetter, `Group ${bareLetter}`].filter(Boolean)));
+      const rawSecondary = student.secondary_group_name || '';
+      const secondaryLetter = rawSecondary.replace(/Group\s*/i, '').trim().toUpperCase();
+      const groupNameVariants = Array.from(new Set([rawGroup, bareLetter, `Group ${bareLetter}`, rawSecondary, secondaryLetter, secondaryLetter ? `Group ${secondaryLetter}` : ''].filter(Boolean)));
+      const groupLetters = Array.from(new Set([bareLetter, secondaryLetter].filter(Boolean)));
 
       const [individualPerms, groupPerms, individualFree, groupFree] = await Promise.all([
         supabaseClient.from('student_note_permissions').select('note_id, is_accessible, group_name').eq('student_id', student.id),
@@ -5896,8 +5907,8 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
           ? supabaseClient.from('student_note_permissions').select('note_id').is('student_id', null).eq('is_accessible', true).in('group_name', groupNameVariants)
           : Promise.resolve({ data: [] }),
         supabaseClient.from('note_free_access').select('note_id').eq('access_type', 'individual').eq('student_id', student.id),
-        bareLetter
-          ? supabaseClient.from('note_free_access').select('note_id').eq('access_type', 'group').eq('group_letter', bareLetter)
+        groupLetters.length
+          ? supabaseClient.from('note_free_access').select('note_id').eq('access_type', 'group').in('group_letter', groupLetters)
           : Promise.resolve({ data: [] })
       ]);
 
@@ -6184,11 +6195,11 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const targetGroupCode = normalizeGroupCode(groupLetter);
         const { data: groupStudents, error: groupStudentsErr } = await supabaseClient
           .from('students')
-          .select('id, group_name');
+          .select('id, group_name, secondary_group_name');
         if (groupStudentsErr) throw groupStudentsErr;
 
         const groupStudentIds = (groupStudents || [])
-          .filter(s => normalizeGroupCode(s.group_name) === targetGroupCode)
+          .filter(s => isStudentInGroup(s, targetGroupCode))
           .map(s => s.id)
           .filter(Boolean);
 
@@ -6431,11 +6442,11 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
           const targetGroupCode = normalizeGroupCode(groupLetter);
           const { data: groupStudents, error: groupStudentsErr } = await supabaseClient
             .from('students')
-            .select('id, group_name');
+            .select('id, group_name, secondary_group_name');
           if (groupStudentsErr) throw groupStudentsErr;
 
           const groupStudentIds = (groupStudents || [])
-            .filter(s => normalizeGroupCode(s.group_name) === targetGroupCode)
+            .filter(s => isStudentInGroup(s, targetGroupCode))
             .map(s => s.id)
             .filter(Boolean);
 
@@ -6761,7 +6772,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const groupStudents = allStudents
           .filter(s => {
             const g = (s.group_name || '').replace('Group ', '');
-            return g === groupLetter || s.group_name === groupLetter;
+            return g === groupLetter || s.group_name === groupLetter || isStudentInGroup(s, groupLetter);
           })
           .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -6963,7 +6974,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const groupStudents = allStudents
           .filter(s => {
             const g = (s.group_name || '').replace('Group ', '').trim().toUpperCase();
-            return g === groupLetter.toUpperCase();
+            return g === groupLetter.toUpperCase() || isStudentInGroup(s, groupLetter);
           })
           .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -7954,8 +7965,8 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
             // Get students in this group
             const { data: students, error: studentsError } = await supabaseClient
               .from('students')
-              .select('email, name, group_name')
-              .eq('group_name', groupLetter)
+              .select('email, name, group_name, secondary_group_name')
+              .or(`group_name.eq.${groupLetter},secondary_group_name.eq.${groupLetter}`)
               .eq('show_in_grid', true)
               .not('email', 'is', null);
 
@@ -8617,7 +8628,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: groupStudentsForPost } = await supabaseClient
           .from('students')
           .select('id')
-          .eq('group_name', bareLetter);
+          .or(`group_name.eq.${bareLetter},secondary_group_name.eq.${bareLetter}`);
         const postStudentIds = (groupStudentsForPost || []).map(s => s.id);
         if (postStudentIds.length > 0) {
           const { error: individualError } = await supabaseClient
@@ -8666,7 +8677,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: groupStudentsForHide } = await supabaseClient
           .from('students')
           .select('id')
-          .eq('group_name', bareLetter);
+          .or(`group_name.eq.${bareLetter},secondary_group_name.eq.${bareLetter}`);
         const hideStudentIds = (groupStudentsForHide || []).map(s => s.id);
         if (hideStudentIds.length > 0) {
           const { error: hideError } = await supabaseClient
@@ -8911,7 +8922,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: groupStudentsData, error: groupStudentsError } = await supabaseClient
           .from('students')
           .select('id')
-          .eq('group_name', bareGroupLetter);
+          .or(`group_name.eq.${bareGroupLetter},secondary_group_name.eq.${bareGroupLetter}`);
         if (groupStudentsError) {
           console.warn('⚠️ Error loading students in group for individual note permissions:', groupStudentsError);
         }
@@ -9039,7 +9050,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const groupStudents = allStudents
           .filter(s => {
             const g = (s.group_name || '').replace('Group ', '').trim().toUpperCase();
-            return g === groupLetter.toUpperCase();
+            return g === groupLetter.toUpperCase() || isStudentInGroup(s, groupLetter);
           })
           .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -9141,7 +9152,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const { data: studentsInGroup, error: studentsError } = await supabaseClient
           .from('students')
           .select('id')
-          .in('group_name', groupNameCandidates);
+          .or(`group_name.in.(${groupNameCandidates.map(n => `"${n}"`).join(',')}),secondary_group_name.in.(${groupNameCandidates.map(n => `"${n}"`).join(',')})`);
 
         if (studentsError) {
           console.error('Error fetching students:', studentsError);
@@ -9210,7 +9221,7 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         const groupStudents = allStudents
           .filter(s => {
             const g = (s.group_name || '').replace('Group ', '');
-            return g === groupLetter || s.group_name === groupLetter;
+            return g === groupLetter || s.group_name === groupLetter || isStudentInGroup(s, groupLetter);
           })
           .sort((a, b) => a.name.localeCompare(b.name));
 

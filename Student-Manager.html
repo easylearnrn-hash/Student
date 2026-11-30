@@ -3970,65 +3970,12 @@
       }
 
       // ============================================================
-      // CARRY FORWARD NOTE PERMISSIONS ON GROUP CHANGE
+      // NOTE ACCESS ON GROUP CHANGE (handled by the database)
       // ============================================================
-      // Group-wide note permissions (student_note_permissions rows with
-      // student_id = null) only apply while a student is actually in that
-      // group. Before moving a student to a new group, snapshot any
-      // currently-accessible notes from their OLD group into individual
-      // (student_id-tied) rows so they keep seeing those notes afterward —
-      // their paid/unpaid (blurred) status is date-based and unaffected either way.
-      async function carryForwardGroupNotePermissions(studentId, oldGroupCode) {
-        try {
-          const oldGroupCandidates = [oldGroupCode, `Group ${oldGroupCode}`];
-
-          const { data: groupPerms, error } = await supabaseClient
-            .from('student_note_permissions')
-            .select('note_id, group_name, is_accessible, class_date, granted_by')
-            .is('student_id', null)
-            .in('group_name', oldGroupCandidates)
-            .eq('is_accessible', true);
-
-          if (error) {
-            console.warn('⚠️ Error loading old-group note permissions:', error);
-            return;
-          }
-          if (!groupPerms || groupPerms.length === 0) return;
-
-          // Skip notes this student already has an individual row for.
-          const { data: existingIndividual } = await supabaseClient
-            .from('student_note_permissions')
-            .select('note_id, group_name')
-            .eq('student_id', studentId)
-            .in('group_name', oldGroupCandidates);
-          const existingKeys = new Set((existingIndividual || []).map(p => `${p.note_id}::${p.group_name}`));
-
-          const records = groupPerms
-            .filter(p => !existingKeys.has(`${p.note_id}::${p.group_name}`))
-            .map(p => ({
-              note_id: p.note_id,
-              student_id: studentId,
-              group_name: p.group_name,
-              is_accessible: true,
-              class_date: p.class_date || null,
-              granted_by: p.granted_by || null
-            }));
-
-          if (records.length === 0) return;
-
-          const { error: insertError } = await supabaseClient
-            .from('student_note_permissions')
-            .insert(records);
-
-          if (insertError) {
-            console.warn('⚠️ Error carrying forward note permissions on group change:', insertError);
-          } else {
-            debugLog(`📚 Carried forward ${records.length} note permission(s) for student ${studentId} from ${oldGroupCode} to new group`);
-          }
-        } catch (e) {
-          console.warn('⚠️ carryForwardGroupNotePermissions failed:', e);
-        }
-      }
+      // When a student leaves a group, the trigger `trg_students_snapshot_access_on_leave` turns the group notes
+      // they could see during THAT enrollment into permanent per-student grants, in the same transaction as the
+      // group change. Notes published before they joined, or after they left, never reach them
+      // (see add-group-enrollment-boundaries.sql). Nothing needs to be copied from the browser.
 
       // ============================================================
       // CARRY FORWARD OLD-GROUP CANCELLATIONS ON GROUP CHANGE
@@ -4292,9 +4239,7 @@
             await ensureGroupExists(resolvedSecondaryCode);
           }
 
-          // 📌 GROUP CHANGE: snapshot the student's currently-accessible notes from
-          // their OLD group into individual permission rows BEFORE the group_name
-          // changes, so they don't lose visibility of notes they already had access to.
+          // 📌 GROUP CHANGE: note access the student already had is kept by the database trigger (see above).
           let movedFromGroupCode = null;
           let movedFromStartDate = null;
           if (student.id) {
@@ -4306,8 +4251,6 @@
             const oldGroupCode = existingStudentRow?.group_name || null;
             const oldSecondaryCode = canonicalizeGroupCode(existingStudentRow?.secondary_group_name || '');
             if (secondaryProvided && oldSecondaryCode && oldSecondaryCode !== resolvedSecondaryCode) {
-              // Leaving (or replacing) the second group: keep the notes they already had, like a main-group move
-              await carryForwardGroupNotePermissions(student.id, oldSecondaryCode);
               removedSecondaryCode = oldSecondaryCode;
               removedSecondarySince = existingStudentRow?.secondary_group_since || null;
             }
@@ -4317,7 +4260,6 @@
                 : laToday();
             }
             if (oldGroupCode && resolvedGroupCode && oldGroupCode !== resolvedGroupCode) {
-              await carryForwardGroupNotePermissions(student.id, oldGroupCode);
               const oldCanonical = canonicalizeGroupCode(oldGroupCode);
               if (oldCanonical && oldCanonical !== resolvedGroupCode) {
                 movedFromGroupCode = oldCanonical;
