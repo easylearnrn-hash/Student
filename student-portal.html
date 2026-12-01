@@ -11097,6 +11097,71 @@
       document.body.appendChild(overlay);
     }
 
+    // NCLEX Master Cheat Sheet: active students only. Paused (or any other non-active) students can still
+    // open the class notes they attended, but not the cheat sheet. Admins are allowed unless viewing as a student.
+    function isMasterCheatSheetUrl(url) {
+      return /NCLEX-CheatSheet\//i.test(String(url || ''));
+    }
+
+    // Synchronous check from the student record already loaded (used to draw the card).
+    function isMasterCheatSheetLockedForStudent() {
+      const viewingAsStudent = sessionStorage.getItem('is_admin_viewing') === 'true' || localStorage.getItem('is_admin_viewing') === 'true';
+      if (typeof isAdmin !== 'undefined' && isAdmin && !viewingAsStudent) return false;
+      const student = window.currentStudent;
+      if (!student || student.status === undefined || student.status === null) return false;
+      return String(student.status).trim().toLowerCase() !== 'active';
+    }
+
+    function masterCheatSheetLockedMessage() {
+      const status = String((window.currentStudent && window.currentStudent.status) || '').trim().toLowerCase();
+      return status === 'paused'
+        ? 'Your account is paused. You can see the notes for which you were in class, but the cheat sheet is for active students only.'
+        : 'The cheat sheet is for active students only.';
+    }
+
+    function showMasterCheatSheetLockedNotice() {
+      if (document.getElementById('masterCheatSheetBlocked')) return;
+      const overlay = document.createElement('div');
+      overlay.id = 'masterCheatSheetBlocked';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(5,8,18,0.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);';
+      overlay.innerHTML = `
+        <div role="alertdialog" aria-modal="true" style="max-width:440px;width:100%;text-align:center;padding:32px 28px;border-radius:20px;background:linear-gradient(160deg,rgba(30,41,59,0.96),rgba(15,23,42,0.98));border:1px solid rgba(201,168,76,0.35);box-shadow:0 24px 60px rgba(0,0,0,0.55);">
+          <div style="font-size:38px;margin-bottom:10px;">🔒</div>
+          <h3 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#c9a84c;">NCLEX-RN Master Cheat Sheet</h3>
+          <p style="margin:0 0 22px;font-size:15.5px;line-height:1.6;color:#e2e8f0;"></p>
+          <button type="button" style="padding:10px 28px;border-radius:12px;border:1px solid rgba(201,168,76,0.5);background:rgba(201,168,76,0.14);color:#c9a84c;font-weight:700;font-size:14px;cursor:pointer;">OK</button>
+        </div>`;
+      overlay.querySelector('p').textContent = masterCheatSheetLockedMessage();
+      const close = () => overlay.remove();
+      overlay.querySelector('button').addEventListener('click', close);
+      overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+      document.body.appendChild(overlay);
+    }
+
+    // Opens the cheat sheet after re-reading the student's status from the database, so a student who was
+    // paused after the page loaded is still blocked. The window is opened first to keep the click's popup permission.
+    async function openMasterCheatSheet(noteId, url) {
+      const win = window.open('', '_blank');
+      let allowed = true;
+      try { allowed = await isAllowedToUseTestingStudio(); } catch (e) { allowed = !isMasterCheatSheetLockedForStudent(); }
+      if (!allowed) {
+        if (win) win.close();
+        showMasterCheatSheetLockedNotice();
+        return;
+      }
+      if (noteId) markNoteAsOpened(noteId);
+      if (window.currentStudent && window.currentStudent.id) {
+        sessionStorage.setItem('studentRecordId', window.currentStudent.id);
+        localStorage.setItem('studentRecordId', window.currentStudent.id);
+      }
+      let u = url;
+      if (window.currentStudent && window.currentStudent.name) {
+        u += (u.indexOf('?') >= 0 ? '&' : '?') + 'studentName=' + encodeURIComponent(window.currentStudent.name);
+      }
+      if (win) win.location.href = u;
+      else window.open(u, '_blank');
+    }
+
     async function openPracticeTests() {
       localStorage.setItem('isLoggedIn', 'true');
       sessionStorage.setItem('isLoggedIn', 'true');
@@ -14715,6 +14780,8 @@
     // Mirrors the exact "open note" behavior used by note cards (createNoteCard):
     // mark opened, persist studentRecordId for the note viewer, append studentName/videoUrl.
     function openHtmlNoteFromSearch(noteId, url, videoUrl) {
+      // The Master Cheat Sheet is for active students only, however it is reached
+      if (isMasterCheatSheetUrl(url)) { openMasterCheatSheet(noteId, url); return; }
       markNoteAsOpened(noteId);
       if (window.currentStudent && window.currentStudent.id) {
         sessionStorage.setItem('studentRecordId', window.currentStudent.id);
@@ -16281,6 +16348,9 @@
 
         const pinnedWrap = document.createElement('div');
         pinnedWrap.style.cssText = 'margin-bottom:18px;';
+        // Paused (non-active) students get the same card without the link; active students and admins are unchanged.
+        const cheatSheetLocked = isMasterCheatSheetLockedForStudent();
+        const pinnedCardActions = cheatSheetLocked ? '' : ` onclick="openMasterCheatSheet(${Number(pinnedNote.id) || 0}, '${openUrl}')" onmouseover="this.style.borderTopColor='rgba(196,164,95,1)';this.style.background='linear-gradient(135deg,rgba(196,164,95,0.18) 0%,rgba(196,164,95,0.07) 60%,rgba(14,12,6,0.6) 100%)';this.style.boxShadow='0 8px 32px rgba(0,0,0,0.48),0 0 0 1px rgba(196,164,95,0.16)';this.style.transform='translateY(-1px)'" onmouseout="this.style.borderTopColor='rgba(196,164,95,0.75)';this.style.background='linear-gradient(135deg,rgba(196,164,95,0.13) 0%,rgba(196,164,95,0.05) 60%,rgba(14,12,6,0.6) 100%)';this.style.boxShadow='0 4px 24px rgba(0,0,0,0.38),0 0 0 1px rgba(196,164,95,0.08)';this.style.transform='translateY(0)'"`;
         pinnedWrap.innerHTML = `
           <div class="pinned-master-ref-card" style="
             position:relative;
@@ -16292,28 +16362,17 @@
             display:flex;
             align-items:center;
             gap:20px;
-            cursor:pointer;
+            cursor:${cheatSheetLocked ? 'default' : 'pointer'};
+            ${cheatSheetLocked ? 'opacity:0.82;' : ''}
             box-shadow:0 4px 24px rgba(0,0,0,0.38), 0 0 0 1px rgba(196,164,95,0.08);
             overflow:hidden;
-          " onclick="
-            markNoteAsOpened(${pinnedNote.id});
-            if(window.currentStudent&&window.currentStudent.id){
-              sessionStorage.setItem('studentRecordId',window.currentStudent.id);
-              localStorage.setItem('studentRecordId',window.currentStudent.id);
-            }
-            (function(){
-              var u='${openUrl}';
-              if(window.currentStudent&&window.currentStudent.name){u+=(u.indexOf('?')>=0?'&':'?')+'studentName='+encodeURIComponent(window.currentStudent.name);}
-              window.open(u,'_blank');
-            })()
-          " onmouseover="this.style.borderTopColor='rgba(196,164,95,1)';this.style.background='linear-gradient(135deg,rgba(196,164,95,0.18) 0%,rgba(196,164,95,0.07) 60%,rgba(14,12,6,0.6) 100%)';this.style.boxShadow='0 8px 32px rgba(0,0,0,0.48),0 0 0 1px rgba(196,164,95,0.16)';this.style.transform='translateY(-1px)'"
-               onmouseout="this.style.borderTopColor='rgba(196,164,95,0.75)';this.style.background='linear-gradient(135deg,rgba(196,164,95,0.13) 0%,rgba(196,164,95,0.05) 60%,rgba(14,12,6,0.6) 100%)';this.style.boxShadow='0 4px 24px rgba(0,0,0,0.38),0 0 0 1px rgba(196,164,95,0.08)';this.style.transform='translateY(0)'">
+          "${pinnedCardActions}>
 
             <!-- Glow accent -->
             <div style="position:absolute;top:-40px;right:-40px;width:180px;height:180px;background:radial-gradient(circle,rgba(196,164,95,0.12) 0%,transparent 70%);pointer-events:none;"></div>
 
             <!-- Icon -->
-            <div style="flex-shrink:0;width:52px;height:52px;border-radius:14px;background:linear-gradient(135deg,rgba(196,164,95,0.22),rgba(196,164,95,0.10));border:1px solid rgba(196,164,95,0.38);display:flex;align-items:center;justify-content:center;font-size:24px;">🎯</div>
+            <div style="flex-shrink:0;width:52px;height:52px;border-radius:14px;background:linear-gradient(135deg,rgba(196,164,95,0.22),rgba(196,164,95,0.10));border:1px solid rgba(196,164,95,0.38);display:flex;align-items:center;justify-content:center;font-size:24px;">${cheatSheetLocked ? '🔒' : '🎯'}</div>
 
             <!-- Text block -->
             <div class="pinned-master-ref-text" style="flex:1;min-width:0;">
@@ -16321,13 +16380,17 @@
                 <span style="font-size:10px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:rgba(196,164,95,0.75);white-space:nowrap;">📌 Master Reference</span>
               </div>
               <div class="pinned-master-ref-title" style="font-size:16px;font-weight:700;color:rgba(245,240,232,0.96);letter-spacing:0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">NCLEX-RN Master Cheat Sheet</div>
-              <div class="pinned-master-ref-subtitle" style="font-size:12px;color:rgba(245,240,232,0.45);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Parts 1–6 &nbsp;·&nbsp; 294 Sections &nbsp;·&nbsp; Clinical Reasoning · Pharmacology · Psych · Leadership</div>
+              ${cheatSheetLocked
+                ? `<div class="pinned-master-ref-subtitle" style="font-size:12.5px;line-height:1.5;color:rgba(245,240,232,0.7);margin-top:3px;white-space:normal;">${masterCheatSheetLockedMessage()}</div>`
+                : `<div class="pinned-master-ref-subtitle" style="font-size:12px;color:rgba(245,240,232,0.45);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Parts 1–6 &nbsp;·&nbsp; 294 Sections &nbsp;·&nbsp; Clinical Reasoning · Pharmacology · Psych · Leadership</div>`}
             </div>
 
             <!-- Open button -->
-            <div class="pinned-master-ref-open-btn" style="flex-shrink:0;display:flex;align-items:center;gap:8px;padding:10px 18px;background:linear-gradient(135deg,rgba(196,164,95,0.22),rgba(196,164,95,0.12));border:1px solid rgba(196,164,95,0.42);border-radius:10px;color:rgba(196,164,95,0.95);font-size:13px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;">
+            ${cheatSheetLocked
+              ? `<div class="pinned-master-ref-open-btn" style="flex-shrink:0;display:flex;align-items:center;gap:8px;padding:10px 18px;background:rgba(148,163,184,0.10);border:1px solid rgba(148,163,184,0.30);border-radius:10px;color:rgba(203,213,225,0.85);font-size:13px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;">🔒 Active students only</div>`
+              : `<div class="pinned-master-ref-open-btn" style="flex-shrink:0;display:flex;align-items:center;gap:8px;padding:10px 18px;background:linear-gradient(135deg,rgba(196,164,95,0.22),rgba(196,164,95,0.12));border:1px solid rgba(196,164,95,0.42);border-radius:10px;color:rgba(196,164,95,0.95);font-size:13px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;">
               Open &nbsp;<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M5 12H19M19 12L12 5M19 12L12 19" stroke="rgba(196,164,95,0.9)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </div>
+            </div>`}
           </div>
 
           <!-- Divider -->
@@ -16452,7 +16515,9 @@
           const encodedName = encodeURIComponent((window.currentStudent && window.currentStudent.name) ? window.currentStudent.name : '');
           const noteUrl = encodedName ? `${attachment.url}?studentName=${encodedName}` : attachment.url;
           const _attUrl = '${attachment.url}';
-          const clickHandler = `event.stopPropagation(); markNoteAsOpened(${note.id}); if(window.currentStudent && window.currentStudent.id){ sessionStorage.setItem('studentRecordId', window.currentStudent.id); localStorage.setItem('studentRecordId', window.currentStudent.id); } (function(){ var u='${attachment.url}'; if(window.currentStudent && window.currentStudent.name){ u += (u.indexOf('?')>=0?'&':'?') + 'studentName=' + encodeURIComponent(window.currentStudent.name); } ${attachment.videoUrl ? `u += (u.indexOf('?')>=0?'&':'?') + 'videoUrl=' + encodeURIComponent('${attachment.videoUrl}');` : ''} window.open(u,'_blank'); })()`;
+          const clickHandler = isMasterCheatSheetUrl(attachment.url)
+            ? `event.stopPropagation(); openMasterCheatSheet(${Number(note.id) || 0}, '${attachment.url}')`
+            : `event.stopPropagation(); markNoteAsOpened(${note.id}); if(window.currentStudent && window.currentStudent.id){ sessionStorage.setItem('studentRecordId', window.currentStudent.id); localStorage.setItem('studentRecordId', window.currentStudent.id); } (function(){ var u='${attachment.url}'; if(window.currentStudent && window.currentStudent.name){ u += (u.indexOf('?')>=0?'&':'?') + 'studentName=' + encodeURIComponent(window.currentStudent.name); } ${attachment.videoUrl ? `u += (u.indexOf('?')>=0?'&':'?') + 'videoUrl=' + encodeURIComponent('${attachment.videoUrl}');` : ''} window.open(u,'_blank'); })()`;
 
           // Media (video) button — only shown if a video URL is linked to this note
           const videoUrl = attachment.videoUrl || '';
