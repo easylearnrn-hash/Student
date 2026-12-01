@@ -15217,30 +15217,14 @@ function escapeHtml(str) {
     .replace(/'/g,'&#39;');
 }
 
-// Bold the words that decide a question: the ask (first / priority / best / not ...) and the clinical data
-// (vital signs, labs, doses, ages, timeframes). Works on already-escaped text and adds tags only, so the visible
-// text, the answer logic and the highlighter's text offsets are unchanged.
-const STEM_DATA_RX = [
-  '\\d{1,3}-(?:year|month|week|day)-old',
-  '\\d{2,3}\\/\\d{2,3}(?:\\s?mm\\s?Hg)?',
-  '\\b(?:INR|aPTT|PTT|PT|BUN|pH|PaO2|PaCO2|HCO3|SpO2|WBC|Hgb|Hct|HR|RR|BP|GCS|BMI|GFR|ANC|A1C|HbA1c)\\b\\s*(?:of|is|was|=|:)?\\s*\\d+(?:\\.\\d+)?(?:\\/\\d+)?(?:\\s?mm\\s?Hg)?%?',
-  '\\d+(?:\\.\\d+)?(?:\\s?[-\\u2013]\\s?\\d+(?:\\.\\d+)?)?\\s?(?:mm\\s?Hg|mmHg|mg\\/dL|mEq\\/L|mmol\\/L|mg\\/kg|mcg\\/kg|mcg|mg|g\\/dL|mL\\/hr|mL\\/kg|mL|L\\/min|breaths\\/min|beats\\/min|\\/min|bpm|%|\\u00B0\\s?[CF]|degrees\\s?[CF]|kg|lbs?|units?|seconds?|minutes?|hours?|hrs?|days?|weeks?|months?|cm|mm)(?![A-Za-z])'
-].join('|');
-const STEM_ASK_RX = '\\b(?:highest priority|top priority|priority|primary|first(?![-\\s](?:line|dose|doses|trimester|dose|\\d|hour|hours|day|days|week|weeks|month|months|year|years|minute|minutes|time|times|visit|pass|stage|degree|generation|aid|responder|void|voiding|stool|feeding|breath|heart|menses|period|few|several|one|two|three))|initial(?:ly)?|immediate(?:ly)?|next(?!\\s+(?:to|dose|doses|day|days|week|weeks|month|months|year|years|hour|hours|visit|several|few|\\d))|best|most (?:likely|important|appropriate|effective|concerning|urgent|helpful|common|accurate|correct|significant|serious|reliable)|least (?:likely|appropriate|effective|important|urgent|concerning)|greatest (?:risk|priority|concern)|highest risk|earliest|expected|unexpected|further teaching|further instruction|contraindicated|NOT|EXCEPT|not|avoid|incorrect|accurate|unsafe|safe)\\b';
-// The condition or drug a client has / receives: "a client WITH <x>", "diagnosed with <x>", "receiving <x>", "taking <x>" ...
-const STEM_SUBJECT = '(?:client|patient|child|infant|toddler|adolescent|woman|man|adult|neonate|newborn|female|male|girl|boy|mother|woman|\\d{1,3}-(?:year|month|week|day)-old)';
-const STEM_COND_RX = '(?:(' + STEM_SUBJECT + ')\\s+with|(diagnosed with|history of|receiving|prescribed|taking|started on|undergoing|admitted with|admitted for|treated for|scheduled for|hospitalized with|suspected of having|newly diagnosed with))\\s+((?:(?:a|an|the|new|newly|acute|chronic|severe|mild|moderate|suspected|recent|recently)\\s+)*)(?!(?:a|an|the|' + STEM_SUBJECT + ')\\b)((?:(?:type|stage|grade|class)\\s+[0-9IVX]+\\s+)?[A-Za-z\u00C0-\u00FF][A-Za-z0-9\u00C0-\u00FF\\-\\/]*(?:\\s+(?!(?:has|have|had|is|are|was|were|who|that|which|and|but|or|with|for|after|during|in|on|at|from|to|by|of|since|because|as|when|while|reports?|develops?|asks?|states?|complains?|presents?|comes?|arrives?|tells?|calls?|returns?|requests?|wants?|becomes?|shows?|suddenly|now|today|yesterday|before|prior|following|about|reports)\\b)[A-Za-z\u00C0-\u00FF][A-Za-z0-9\u00C0-\u00FF\\-\\/]*){0,3}(?:\\s\\([A-Za-z0-9 \\-]{2,30}\\))?)';
-const STEM_DATA_ONLY = new RegExp('(?:' + STEM_COND_RX + '|' + STEM_DATA_RX + ')', 'gi');
-const STEM_DATA_AND_ASK = new RegExp('(?:' + STEM_COND_RX + '|' + STEM_DATA_RX + '|' + STEM_ASK_RX + ')', 'gi');
-// NCLEX keywords (BEST, FIRST, MOST ACCURATE, IMMEDIATELY, NOT, EXCEPT ...) are also shown in capitals. That is a
-// CSS text-transform on the .q-kw class, so the stored and selectable text is unchanged.
-const STEM_ASK_ONLY = new RegExp('^(?:' + STEM_ASK_RX + ')$', 'i');
-function stemBold(match, subj, trig, det, phrase) {
-  if (phrase === undefined) {                                                              // data / ask keyword
-    return '<strong class="q-key' + (STEM_ASK_ONLY.test(match) ? ' q-kw' : '') + '">' + match + '</strong>';
-  }
-  const lead = match.slice(0, match.length - det.length - phrase.length);
-  return lead + det + '<strong class="q-key">' + phrase + '</strong>';                     // condition / drug only
+// The NCLEX keywords in the question being asked are shown in bold capitals: BEST, FIRST, MOST accurate,
+// MOST likely, IMMEDIATELY, NOT, EXCEPT and FURTHER TEACHING. Only the sentence that asks the question is touched
+// (not the client scenario), and "first" is skipped where it is not a sequence word ("first-line", "first trimester",
+// "first 24 hours" ...). Works on already-escaped text and adds tags only, and the capitals are a CSS text-transform,
+// so the visible text, the answer logic and the highlighter's text offsets are unchanged.
+const STEM_KEYWORD_RX = new RegExp('\\b(?:first(?![-\\s](?:line|dose|doses|trimester|\\d|hour|hours|day|days|week|weeks|month|months|year|years|minute|minutes|time|times|visit|pass|stage|degree|generation|aid|responder|void|voiding|stool|feeding|breath|heart|menses|period|few|several|one|two|three))|best|most (?:accurate|likely)|immediately|further teaching|not|except)\\b', 'gi');
+function stemBold(match) {
+  return '<strong class="q-key q-kw">' + match + '</strong>';
 }
 
 function emphasizeStemText(escaped) {
@@ -15248,7 +15232,7 @@ function emphasizeStemText(escaped) {
   for (let i = 0; i < parts.length; i += 2) {
     const sentence = parts[i];
     const isAsk = /\?/.test(sentence + (parts[i + 1] || '')) || /^\s*(?:which|what|how|who|identify|select|place|prioritize)\b/i.test(sentence);
-    parts[i] = sentence.replace(isAsk ? STEM_DATA_AND_ASK : STEM_DATA_ONLY, stemBold);
+    if (isAsk) parts[i] = sentence.replace(STEM_KEYWORD_RX, stemBold);
   }
   return parts.join('');
 }
