@@ -682,6 +682,11 @@ body.invert-read .title-menu-btn:hover { background: #fdf3d0; color: #6b4e0a; }
 .ti-stem { margin:0 0 8px; font-size:14.5px; font-weight:600; line-height:1.55; color:#e2e8f0; }
 .ti-opt { padding:7px 12px; margin-bottom:5px; border-radius:8px; border:1px solid rgba(255,255,255,0.08); font-size:13.5px; line-height:1.45; color:#cbd5e1; }
 .ti-opt.ti-correct { border-color:rgba(16,185,129,0.5); background:rgba(16,185,129,0.1); color:#6ee7b7; }
+.ti-updated { margin:0 0 10px; padding:7px 12px; border-radius:8px; border:1px solid rgba(201,168,76,0.4); background:rgba(201,168,76,0.08); font-size:12.5px; line-height:1.5; color:#fde68a; }
+.ti-old { margin:10px 0 0; font-size:12.5px; color:#94a3b8; }
+.ti-old > summary { cursor:pointer; font-weight:700; color:#94a3b8; }
+.ti-old[open] > summary { margin-bottom:8px; }
+.ti-old .ti-stem, .ti-old .ti-opt { opacity:0.8; }
 .ti-people { margin:8px 0 0; font-size:12.5px; line-height:1.6; color:#94a3b8; }
 .ti-empty { padding:48px 12px; text-align:center; color:#64748b; font-size:14px; }
 
@@ -11388,7 +11393,7 @@ function toggleFlag() {
 // TEACHER INBOX — student flags + "Ask the teacher" (Supabase tables question_flags / teacher_questions)
 // Rows are owned by the signed-in student; only administrators can read everyone's rows (RLS).
 // ============================================
-const INBOX = { allowed: false, checked: false, mode: null, askQuestion: null, flagsById: new Map() };
+const INBOX = { allowed: false, checked: false, mode: null, askQuestion: null, flagsById: new Map(), current: new Map() };
 
 function inboxQuestionSnapshot(q) {
   const en = (testState.snapshot && testState.snapshot.en && testState.snapshot.en[testState.currentIndex]) || q;
@@ -11516,6 +11521,44 @@ function inboxWhen(iso) {
   try { return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); } catch (e) { return ''; }
 }
 
+// The inbox stores a copy of the question made when the student flagged / asked about it. Questions are edited
+// afterwards, so the card shows the question as it is NOW (read from the question bank) and keeps the stored copy
+// behind a "version the student saw" toggle when the wording has changed since.
+async function inboxLoadCurrentQuestions(ids) {
+  const out = new Map();
+  const list = [...new Set((ids || []).map(Number).filter(Number.isInteger))];
+  if (!list.length || !db) return out;
+  try {
+    for (let i = 0; i < list.length; i += 150) {
+      const { data } = await db.from('test_questions').select('id, question_stem, options, correct_answer').in('id', list.slice(i, i + 150));
+      (data || []).forEach(q => {
+        const correct = parseCorrectAnswer(q.correct_answer).map(String);
+        let opts = q.options;
+        if (typeof opts === 'string') { try { opts = JSON.parse(opts); } catch (e) { opts = []; } }
+        out.set(Number(q.id), {
+          question_text: q.question_stem || '',
+          options: (Array.isArray(opts) ? opts : []).map(o => ({ text: String(o.text || ''), correct: correct.includes(String(o.id)) }))
+        });
+      });
+    }
+  } catch (e) { console.warn('Inbox: could not load the current questions:', e && e.message); }
+  return out;
+}
+
+function inboxSameQuestion(a, b) {
+  const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+  const optKey = o => (Array.isArray(o) ? o : []).map(x => norm(x.text) + (x.correct ? '*' : '')).sort().join('|');
+  return norm(a.question_text) === norm(b.question_text) && optKey(a.options) === optKey(b.options);
+}
+
+function inboxQuestionCardHtml(r) {
+  const cur = INBOX.current && INBOX.current.get(Number(r.question_id));
+  if (!cur || inboxSameQuestion(r, cur)) return inboxQuestionHtml(r);
+  return `<div class="ti-updated">This question was edited after it was flagged. The current version is shown below.</div>`
+    + inboxQuestionHtml({ topic_name: r.topic_name, question_text: cur.question_text, options: cur.options })
+    + `<details class="ti-old"><summary>Show the version the student saw</summary>${inboxQuestionHtml({ question_text: r.question_text, options: r.options })}</details>`;
+}
+
 function inboxQuestionHtml(r) {
   const opts = Array.isArray(r.options) ? r.options : [];
   return `
@@ -11549,6 +11592,7 @@ async function renderTeacherInbox() {
       if (error) throw error;
       const rows = data || [];
       INBOX.flagsById = new Map(rows.map(r => [r.id, r]));
+      INBOX.current = await inboxLoadCurrentQuestions(rows.map(r => r.question_id));
       const open = rows.filter(r => r.status !== 'resolved');
       const done = rows.filter(r => r.status === 'resolved');
       sub.textContent = `${open.length} waiting · ${done.length} resolved`;
@@ -11558,7 +11602,7 @@ async function renderTeacherInbox() {
           <div class="ti-meta"><span class="ti-who">${escapeHtml(r.student_name || 'Student')}</span>
             ${r.student_email ? `<span>${escapeHtml(r.student_email)}</span>` : ''}<span>${escapeHtml(inboxWhen(r.created_at))}</span></div>
           <div class="ti-msg">${escapeHtml(r.message)}</div>
-          ${inboxQuestionHtml(r)}
+          ${inboxQuestionCardHtml(r)}
           <div class="ti-actions">
             <button class="ti-btn ti-sm" type="button" onclick="inboxSetResolved('${r.id}', ${r.status === 'resolved' ? 'false' : 'true'})">${r.status === 'resolved' ? 'Reopen' : 'Mark resolved'}</button>
             <button class="ti-btn ti-sm ti-danger" type="button" onclick="inboxDeleteAsk('${r.id}', this)">Delete</button>
@@ -11574,6 +11618,7 @@ async function renderTeacherInbox() {
         if (!groups.has(r.question_id)) groups.set(r.question_id, []);
         groups.get(r.question_id).push(r);
       });
+      INBOX.current = await inboxLoadCurrentQuestions([...groups.keys()]);
       const list = Array.from(groups.entries()).sort((a, b) => b[1].length - a[1].length || String(b[1][0].created_at).localeCompare(String(a[1][0].created_at)));
       sub.textContent = `${list.length} flagged question${list.length === 1 ? '' : 's'}`;
       if (!list.length) { body.innerHTML = '<div class="ti-empty">No flagged questions yet.</div>'; return; }
@@ -11581,7 +11626,7 @@ async function renderTeacherInbox() {
         <div class="ti-card">
           <div class="ti-meta"><span class="ti-who">Question #${escapeHtml(String(qid))}</span>
             <span>Flagged by ${rows.length} student${rows.length === 1 ? '' : 's'}</span></div>
-          ${inboxQuestionHtml(rows[0])}
+          ${inboxQuestionCardHtml(rows[0])}
           <div class="ti-people">${rows.map(r => `${escapeHtml(r.student_name || 'Student')} <span style="opacity:.7">(${escapeHtml(inboxWhen(r.created_at))})</span>`).join(' · ')}</div>
           <div class="ti-actions">
             <button class="ti-btn ti-sm ti-danger" type="button" onclick="inboxDismissFlags(${Number(qid)}, this)">Dismiss</button>
