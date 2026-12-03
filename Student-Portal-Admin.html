@@ -2925,12 +2925,44 @@
       if (!adminSessionPromise) {
         adminSessionPromise = (async () => {
           try {
-            const session = window.ArnomaAuth
+            let session = window.ArnomaAuth
               ? await window.ArnomaAuth.ensureSession(supabaseClient, { redirectToLogin: true })
               : (await supabaseClient.auth.getSession()).data.session;
 
             if (!session?.user?.email) {
               throw new Error('Admin session missing email');
+            }
+
+            // After "View as Student" the browser can still hold the student's login while the cached admin flag
+            // lets this page open. Writes (portal_settings, WhatsApp) then fail as a non-admin, so restore the admin login.
+            const isAdminSession = async () => {
+              const { data, error } = await supabaseClient.rpc('is_arnoma_admin');
+              return error ? true : data !== false;
+            };
+            if (!(await isAdminSession())) {
+              let restored = false;
+              const backup = sessionStorage.getItem('admin_session_backup') || localStorage.getItem('admin_session_backup');
+              if (backup) {
+                try {
+                  const { access_token, refresh_token } = JSON.parse(backup);
+                  const { data: restoredData, error: restoreErr } = await supabaseClient.auth.setSession({ access_token, refresh_token });
+                  if (!restoreErr && restoredData?.session && await isAdminSession()) {
+                    window.ArnomaAuth?.saveSessionSnapshot?.(restoredData.session);
+                    session = restoredData.session;
+                    restored = true;
+                  }
+                } catch (_) { /* fall through to re-login */ }
+              }
+              ['admin_session_backup', 'is_admin_viewing', 'student_login_id', 'student_login_name',
+               'impersonate_token_hash', 'impersonate_student_email'].forEach(k => {
+                sessionStorage.removeItem(k);
+                localStorage.removeItem(k);
+              });
+              if (!restored) {
+                try { await supabaseClient.auth.signOut(); } catch (_) {}
+                window.ArnomaAuth?.clearSessionCache?.();
+                throw new Error('Signed in as a non-admin account — please sign in again');
+              }
             }
 
             currentEmail = session.user.email;
