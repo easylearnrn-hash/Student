@@ -784,7 +784,7 @@ body.invert-read .title-menu-btn:hover { background: #fdf3d0; color: #6b4e0a; }
   border-color: rgba(201,168,76,0.45);
   color: var(--gold-primary);
 }
-.question-stem.hl-active {
+.question-stem.hl-active, .hint-card-text.hl-active {
   cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M9 11l-6 6v3h9l3-3' fill='%23fde047' stroke='%230f172a' stroke-width='1.6' stroke-linejoin='round'/><path d='M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4' fill='%23fde047' stroke='%230f172a' stroke-width='1.6' stroke-linejoin='round'/></svg>") 2 22, text;
 }
 mark.q-hl {
@@ -5271,7 +5271,7 @@ body.invert-read .end-test-btn.confirming { background: #fef3c7; border-color: #
           <button class="zoom-btn"        data-size="large"  onclick="setZoom('large')"  title="Large text">A</button>
         </div>
         <!-- HIGHLIGHTER — administrators only (shown after the admin check passes) -->
-        <button class="hl-btn" id="highlightBtn" type="button" style="display:none" onclick="toggleHighlighter()" aria-pressed="false" title="Highlighter — click or drag over words in the question to highlight them">
+        <button class="hl-btn" id="highlightBtn" type="button" style="display:none" onclick="toggleHighlighter()" aria-pressed="false" title="Highlighter — click or drag over words in the question or its hints to highlight them">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
         </button>
         <!-- INVERT COLORS (bright background, dark text) -->
@@ -8423,18 +8423,14 @@ function hlRangeFromOffsets(root, s, e) {
   return r;
 }
 
-// Repaint the current question's highlights from the stored ranges
-function applyStemHighlights() {
-  const stem = document.getElementById('questionStem');
-  if (!stem) return;
-  const q = testState.questions[testState.currentIndex];
-  stem.classList.toggle('hl-active', HIGHLIGHTER.allowed && HIGHLIGHTER.on && !(q && q.isDisclaimer));
-  stem.querySelectorAll('mark.q-hl').forEach(m => m.replaceWith(...m.childNodes));
-  stem.normalize();
-  const key = hlKey();
-  const ranges = (key && !(q && q.isDisclaimer) && questionHighlights.get(key)) || [];
+// Repaint highlights inside one element (the question text or a hint) from the ranges stored under `key`
+function hlPaint(el, key, active) {
+  el.classList.toggle('hl-active', active);
+  el.querySelectorAll('mark.q-hl').forEach(m => m.replaceWith(...m.childNodes));
+  el.normalize();
+  const ranges = (key && questionHighlights.get(key)) || [];
   if (!ranges.length) return;
-  hlTextNodes(stem).forEach(({ node, start, end }) => {
+  hlTextNodes(el).forEach(({ node, start, end }) => {
     const parts = ranges
       .map(([a, b]) => [Math.max(a, start) - start, Math.min(b, end) - start])
       .filter(([a, b]) => b > a)
@@ -8448,6 +8444,27 @@ function applyStemHighlights() {
       r.surroundContents(m);
     });
   });
+}
+
+// Each revealed hint is highlighted on its own, under "<questionId>|<language>|h<level>"
+function hlHintKey(el) {
+  const key = hlKey();
+  return key && el.dataset.hintLevel ? `${key}|h${el.dataset.hintLevel}` : null;
+}
+
+function applyHintHighlights() {
+  const active = HIGHLIGHTER.allowed && HIGHLIGHTER.on;
+  document.querySelectorAll('#hintPanel .hint-card-text').forEach(el => hlPaint(el, hlHintKey(el), active));
+}
+
+// Repaint the current question's highlights (question text and revealed hints) from the stored ranges
+function applyStemHighlights() {
+  const stem = document.getElementById('questionStem');
+  if (!stem) return;
+  const q = testState.questions[testState.currentIndex];
+  const disclaimer = !!(q && q.isDisclaimer);
+  hlPaint(stem, disclaimer ? null : hlKey(), HIGHLIGHTER.allowed && HIGHLIGHTER.on && !disclaimer);
+  applyHintHighlights();
 }
 
 function clearQuestionHighlights(questionId) {
@@ -8494,22 +8511,19 @@ function hlCaretAt(x, y) {
   return null;
 }
 
-function onStemPointerUp(e) {
-  if (!HIGHLIGHTER.allowed || !HIGHLIGHTER.on) return;
-  const stem = document.getElementById('questionStem');
-  const q = testState.questions[testState.currentIndex];
-  if (!stem || !q || q.isDisclaimer) return;
-  const key = hlKey();
-  const text = stem.textContent;
+// Highlights the dragged selection or the clicked word inside `el`, stored under `key`
+function hlHandleMouseUp(e, el, key) {
+  if (!HIGHLIGHTER.allowed || !HIGHLIGHTER.on || !el || !key) return;
+  const text = el.textContent;
   let list = questionHighlights.get(key) || [];
 
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.rangeCount) {
     // Dragged selection: highlight it (trimmed), then drop the browser selection
     const r = sel.getRangeAt(0);
-    if (!stem.contains(r.startContainer) || !stem.contains(r.endContainer)) return;
-    let s = hlOffset(stem, r.startContainer, r.startOffset);
-    let en = hlOffset(stem, r.endContainer, r.endOffset);
+    if (!el.contains(r.startContainer) || !el.contains(r.endContainer)) return;
+    let s = hlOffset(el, r.startContainer, r.startOffset);
+    let en = hlOffset(el, r.endContainer, r.endOffset);
     while (s < en && /\s/.test(text[s])) s++;
     while (en > s && /\s/.test(text[en - 1])) en--;
     sel.removeAllRanges();
@@ -8518,11 +8532,11 @@ function onStemPointerUp(e) {
   } else {
     // Plain click: toggle the word under the pointer (only if the pointer is really on that word)
     const caret = hlCaretAt(e.clientX, e.clientY);
-    if (!caret || !stem.contains(caret.node)) return;
-    const word = hlWordAt(text, hlOffset(stem, caret.node, caret.offset)) ||
-                 hlWordAt(text, hlOffset(stem, caret.node, caret.offset) - 1);
+    if (!caret || !el.contains(caret.node)) return;
+    const word = hlWordAt(text, hlOffset(el, caret.node, caret.offset)) ||
+                 hlWordAt(text, hlOffset(el, caret.node, caret.offset) - 1);
     if (!word) return;
-    const wr = hlRangeFromOffsets(stem, word[0], word[1]);
+    const wr = hlRangeFromOffsets(el, word[0], word[1]);
     const onWord = wr && [...wr.getClientRects()].some(b =>
       e.clientX >= b.left - 2 && e.clientX <= b.right + 2 && e.clientY >= b.top - 2 && e.clientY <= b.bottom + 2);
     if (!onWord) return;
@@ -8531,7 +8545,18 @@ function onStemPointerUp(e) {
   if (list.length) questionHighlights.set(key, list); else questionHighlights.delete(key);
   applyStemHighlights();
 }
+
+function onStemPointerUp(e) {
+  const q = testState.questions[testState.currentIndex];
+  if (!q || q.isDisclaimer) return;
+  hlHandleMouseUp(e, document.getElementById('questionStem'), hlKey());
+}
 document.getElementById('questionStem').addEventListener('mouseup', onStemPointerUp);
+
+document.getElementById('hintPanel').addEventListener('mouseup', e => {
+  const el = e.target.closest && e.target.closest('.hint-card-text');
+  if (el) hlHandleMouseUp(e, el, hlHintKey(el));
+});
 
 // Administrators only: shown after the server confirms an admin_accounts row for the signed-in user.
 async function verifyHighlighterAccess() {
@@ -11314,12 +11339,13 @@ function renderHintPanel(question) {
   const cards = HINT_LEVELS.filter(l => l.level <= level && texts[l.level]).map(l => `
     <div class="hint-card hint-card-${l.key}">
       <div class="hint-card-tag"><span>${l.label} hint</span><span>maximum credit ${hintPct(l.cap)}</span></div>
-      <div class="hint-card-text">${escapeHtml(texts[l.level])}</div>
+      <div class="hint-card-text" data-hint-level="${l.level}">${escapeHtml(texts[l.level])}</div>
     </div>`).join('');
   panel.innerHTML = `
     <div class="hint-panel-head"><span>💡 Hints</span><span class="hint-panel-cap">Maximum credit for this question: <strong>${hintPct(hintCapOf(level))}</strong></span></div>
     ${cards}`;
   panel.style.display = 'block';
+  applyHintHighlights();
 }
 
 async function requestHint() {
