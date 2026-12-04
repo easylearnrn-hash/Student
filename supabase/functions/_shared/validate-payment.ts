@@ -171,7 +171,7 @@ export async function loadStudentDataset(sb: any, studentId: string | number): P
     one(sb.from('student_visibility_history').select('id, student_id, visible, effective_date').eq('student_id', id).order('effective_date').order('id')),
     all(() => sb.from('payments').select('*').order('id', { ascending: false })),
     all(() => sb.from('payment_records').select('*').eq('student_id', id).in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
-    one(sb.from('payment_records').select('student_id, date, notes').eq('student_id', id).eq('payment_method', 'manual_enrollment')),
+    one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('student_id', id).eq('payment_method', 'manual_enrollment')),
     one(sb.from('student_absences').select('*').eq('student_id', id)),
     skippedGroups.length ? one(sb.from('skipped_classes').select('*').in('group_name', skippedGroups)) : Promise.resolve([]),
     one(sb.from('credit_payments').select('*').eq('student_id', id)),

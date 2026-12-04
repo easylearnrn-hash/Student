@@ -196,7 +196,7 @@ async function loadDataset(): Promise<Dataset> {
     one(sb.from('groups').select('*').eq('active', true).order('group_name')),
     fetchAll(() => sb.from('payments').select('*').order('id', { ascending: false })),
     fetchAll(() => sb.from('payment_records').select('*').in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
-    one(sb.from('payment_records').select('student_id, date, notes').eq('payment_method', 'manual_enrollment')),
+    one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('payment_method', 'manual_enrollment')),
     fetchAll(() => sb.from('student_absences').select('*').order('id')),
     fetchAll(() => sb.from('skipped_classes').select('*').order('id')),
     fetchAll(() => sb.from('credit_payments').select('*').order('id')),

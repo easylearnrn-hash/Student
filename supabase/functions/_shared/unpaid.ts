@@ -44,6 +44,8 @@ export interface Index {
   absent: Set<string>;
   skipped: Set<string>;
   manual: Set<string>;
+  /** "<studentId>-<date>" -> class_group of the manual enrollment, for guest classes of another group. */
+  manualTag: Map<string, string>;
   visibility: Map<string, { date: string; visible: boolean }[]>;
   groupsByName: Map<string, any>;
 }
@@ -310,8 +312,12 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
   }
 
   const manual = new Set<string>();
+  const manualTag = new Map<string, string>();
   for (const me of ds.manualEnrollments) {
-    if (me.student_id && me.date) manual.add(`${me.student_id}-${String(me.date).split('T')[0]}`);
+    if (!me.student_id || !me.date) continue;
+    const key = `${me.student_id}-${String(me.date).split('T')[0]}`;
+    manual.add(key);
+    if (me.class_group) manualTag.set(key, String(me.class_group));
   }
 
   const visibility = new Map<string, { date: string; visible: boolean }[]>();
@@ -322,7 +328,7 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
   }
 
   return {
-    ds, paymentIndex, ignored, absent, skipped, manual, visibility,
+    ds, paymentIndex, ignored, absent, skipped, manual, manualTag, visibility,
     groupsByName: new Map(ds.groups.map((g) => [String(g.group_name), g])),
   };
 }
@@ -364,10 +370,20 @@ export function getStudentClassPrice(ix: Index, student: any): number {
   return Number.isFinite(gp) && gp > 0 ? gp : 0;
 }
 
-function hasPayment(ix: Index, studentId: unknown, dateStr: string): boolean {
+/**
+ * `guestGroup` is the class_group of a guest-class enrollment (a class of another group on a day the home group has no
+ * class). A payment tagged with that group pays it, even after the group became the student's second group.
+ */
+function hasPayment(ix: Index, studentId: unknown, dateStr: string, guestGroup = ''): boolean {
   const date = normalizeDateString(dateStr);
   if (ix.ignored.has(`${date}-${studentId}`)) return false;
-  return !!ix.paymentIndex.get(date)?.has(String(studentId));
+  const ids = ix.paymentIndex.get(date);
+  return !!ids && (ids.has(String(studentId)) || (!!guestGroup && ids.has(`${studentId}::${guestGroup}`)));
+}
+
+function guestGroupOn(ix: Index, student: any, group: any, d: string): string {
+  const homeMeets = !!group && (isScheduledClassDate(d, group) || oneTimeDatesOf(group).has(d));
+  return homeMeets ? '' : ix.manualTag.get(`${student.id}-${d}`) || '';
 }
 
 /** Calendar's getUnpaidClassDates(student). */
@@ -385,7 +401,7 @@ export function getUnpaidClassDates(ix: Index, student: any, todayISO: string): 
     if (!isScheduledClassDate(d, group) && !oneTime.has(d) && !enrolled) continue;
     if (ix.skipped.has(`${d}-${group.group_name}`)) continue;
     if (!isStudentActiveOnDate(ix, student, d)) continue;
-    const paid = hasPayment(ix, student.id, d);
+    const paid = hasPayment(ix, student.id, d, guestGroupOn(ix, student, group, d));
     const absent = ix.absent.has(`${d}-${student.id}`);
     if (!paid && !absent && !ix.ignored.has(`${d}-${student.id}`)) out.push(d);
   }
@@ -444,7 +460,7 @@ export function computeOutstanding(ix: Index, student: any, todayISO: string): O
     const d = key.substring(dash + 1);
     if (d > todayISO || dates.includes(d)) continue;
     if (group && ix.skipped.has(`${d}-${group.group_name}`)) continue;
-    if (!hasPayment(ix, student.id, d) && !ix.absent.has(`${d}-${student.id}`)) dates.push(d);
+    if (!hasPayment(ix, student.id, d, guestGroupOn(ix, student, group, d)) && !ix.absent.has(`${d}-${student.id}`)) dates.push(d);
   }
   dates.sort();
   const secondaryGroup = secondaryGroupOf(student);
