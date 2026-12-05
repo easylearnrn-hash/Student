@@ -2939,7 +2939,10 @@
               const { data, error } = await supabaseClient.rpc('is_arnoma_admin');
               return error ? true : data !== false;
             };
-            if (!(await isAdminSession())) {
+            // The check is remembered for 30 minutes per login, so it costs a round trip only the first time.
+            const adminCheckKey = 'arnoma:admin-verified:' + session.user.id;
+            const verifiedRecently = Date.now() - Number(localStorage.getItem(adminCheckKey) || 0) < 30 * 60 * 1000;
+            if (!verifiedRecently && !(await isAdminSession())) {
               let restored = false;
               const backup = sessionStorage.getItem('admin_session_backup') || localStorage.getItem('admin_session_backup');
               if (backup) {
@@ -2964,6 +2967,7 @@
                 throw new Error('Signed in as a non-admin account — please sign in again');
               }
             }
+            try { localStorage.setItem('arnoma:admin-verified:' + session.user.id, String(Date.now())); } catch (_) {}
 
             currentEmail = session.user.email;
             return session;
@@ -3419,26 +3423,22 @@
         
         await ensureAdminSession();
         
-        // Total Students & Active Students
-        const { data: allStudents, error: studentError } = await supabaseClient
-          .from('students')
-          .select('show_in_grid');
+        // Students and the notes count in one round trip
+        const [{ data: allStudents, error: studentError }, notesCountResult] = await Promise.all([
+          supabaseClient.from('students').select('show_in_grid'),
+          supabaseClient
+            .from('student_notes')
+            .select('*', { count: 'exact', head: true })
+            .eq('deleted', false)
+            .then(r => r, err => ({ count: null, error: err }))
+        ]);
         
         const totalStudents = allStudents?.length || 0;
         const activeStudents = allStudents?.filter(s => s.show_in_grid === true).length || 0;
         
         // Total Notes - ONLY count non-deleted notes
-        let notesCount = 0;
-        try {
-          const { count, error: notesError } = await supabaseClient
-            .from('student_notes')
-            .select('*', { count: 'exact', head: true })
-            .eq('deleted', false);
-          notesCount = count || 0;
-        } catch (err) {
-          console.warn('❌ [loadStats] Could not load notes count (RLS?):', err);
-          notesCount = '-';
-        }
+        let notesCount = notesCountResult.error ? '-' : (notesCountResult.count || 0);
+        if (notesCountResult.error) console.warn('❌ [loadStats] Could not load notes count (RLS?):', notesCountResult.error);
         
         const stats = {
           students: totalStudents,
@@ -3562,6 +3562,32 @@
       }).join(', ');
     }
     
+    // Last loaded student table, kept so the list can be drawn at once on the next open (only the columns the table shows).
+    const STUDENTS_SNAPSHOT_KEY = 'arnoma:admin:students-snapshot:v1';
+    const STUDENTS_SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+    function readStudentsSnapshot(userId) {
+      try {
+        const snap = JSON.parse(localStorage.getItem(`${STUDENTS_SNAPSHOT_KEY}:${userId}`) || 'null');
+        if (!snap || !Array.isArray(snap.students) || Date.now() - (snap.ts || 0) > STUDENTS_SNAPSHOT_MAX_AGE_MS) return null;
+        return { ...snap.data, students: snap.students, uniqueGroups: new Set(snap.data.uniqueGroups) };
+      } catch (_) { return null; }
+    }
+
+    function saveStudentsSnapshot(data, userId) {
+      if (!userId) return;
+      try {
+        localStorage.setItem(`${STUDENTS_SNAPSHOT_KEY}:${userId}`, JSON.stringify({
+          ts: Date.now(),
+          students: data.students.map(s => ({
+            id: s.id, name: s.name, email: s.email, group_name: s.group_name, group: s.group,
+            show_in_grid: s.show_in_grid, balance: s.balance
+          })),
+          data: { groups: data.groups, groupMap: data.groupMap, uniqueGroups: Array.from(data.uniqueGroups), onlineMap: data.onlineMap, allSessionsMap: data.allSessionsMap }
+        }));
+      } catch (_) { /* storage full or unavailable — only an optimisation */ }
+    }
+
     // Load Students
     async function loadStudents() {
       try {
@@ -3571,17 +3597,38 @@
           renderStudentsTable(cached);
           return;
         }
+
+        // Draw the last known list straight away (only this signed-in user's own saved copy); the fresh data replaces it below
+        const { data: { session: snapshotSession } } = await supabaseClient.auth.getSession();
+        const snapshotUserId = snapshotSession?.user?.id || null;
+        const snapshot = snapshotUserId ? readStudentsSnapshot(snapshotUserId) : null;
+        if (snapshot) renderStudentsTable(snapshot);
         
         await ensureAdminSession();
         
-        // Fetch students and groups (limit to prevent overload)
-        const [studentsResult, groupsResult] = await Promise.all([
+        // One round trip for everything: students, groups and both session lookups used to run one after another.
+        // The session lookups are optional (the table may not exist yet), so they never fail the whole load.
+        const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const optional = (query) => query.then(r => r, () => ({ data: null, error: true }));
+        const [studentsResult, groupsResult, activeSessionsResult, allSessionsResult] = await Promise.all([
           supabaseClient.from('students').select('*').order('name').limit(500),
           supabaseClient
             .from('groups')
             .select('group_name, schedule, active')
             .eq('active', true)
-            .order('group_name', { ascending: true })
+            .order('group_name', { ascending: true }),
+          // Only sessions updated in the last hour, to reduce data transfer
+          optional(supabaseClient
+            .from('student_sessions')
+            .select('student_id, is_active, last_activity')
+            .eq('is_active', true)
+            .gte('last_activity', oneHourAgo)
+            .limit(200)),
+          // All students who have ever logged in (with limit)
+          optional(supabaseClient
+            .from('student_sessions')
+            .select('student_id')
+            .limit(500))
         ]);
         
         if (studentsResult.error) {
@@ -3597,45 +3644,20 @@
         const students = studentsResult.data || [];
         const groups = groupsResult.data || [];
         
-        // Try to fetch active sessions (may fail if table doesn't exist yet)
         let activeSessions = [];
         let allSessionsMap = {};
-        try {
-          // FIX: Query student_sessions table (not session_logs)
-          // PERFORMANCE: Only fetch sessions updated in last hour to reduce data transfer
-          const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-          const sessionsResult = await supabaseClient
-            .from('student_sessions')
-            .select('student_id, is_active, last_activity')
-            .eq('is_active', true)
-            .gte('last_activity', oneHourAgo)
-            .limit(200);
-          
-          if (!sessionsResult.error) {
-            const allSessions = sessionsResult.data || [];
-            
-            // CRITICAL FIX: Only consider sessions with activity in last 10 minutes as "online"
-            // This prevents stale sessions from showing students as online when they're not
-            const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-            activeSessions = allSessions.filter(session => {
-              return session.last_activity && session.last_activity > tenMinutesAgo;
-            });
-          }
-          
-          // Also get all students who have ever logged in (with limit)
-          const allSessionsResult = await supabaseClient
-            .from('student_sessions')
-            .select('student_id')
-            .limit(500);
-          
-          if (!allSessionsResult.error) {
-            const allSessions = allSessionsResult.data || [];
-            allSessions.forEach(s => {
-              allSessionsMap[s.student_id] = true;
-            });
-          }
-        } catch (sessionError) {
-          // Student sessions table not available yet
+        if (!activeSessionsResult.error) {
+          // CRITICAL FIX: Only consider sessions with activity in last 10 minutes as "online"
+          // This prevents stale sessions from showing students as online when they're not
+          const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+          activeSessions = (activeSessionsResult.data || []).filter(session => {
+            return session.last_activity && session.last_activity > tenMinutesAgo;
+          });
+        }
+        if (!allSessionsResult.error) {
+          (allSessionsResult.data || []).forEach(s => {
+            allSessionsMap[s.student_id] = true;
+          });
         }
         
         // Create online status map
@@ -3666,6 +3688,7 @@
         
         // 🚀 PERFORMANCE: Cache the result
         setCachedData('students', data);
+        saveStudentsSnapshot(data, snapshotUserId);
         renderStudentsTable(data);
         
       } catch (error) {
@@ -3746,10 +3769,8 @@
         `;
         }).join('');
         
-        // Apply active filter if it's enabled by default
-        if (showActiveOnly) {
-          filterStudents();
-        }
+        // Re-apply the search / group / online / active filters to the freshly drawn rows
+        filterStudents();
       });
     }
     
