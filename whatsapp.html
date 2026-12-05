@@ -233,6 +233,37 @@
     .toast { position: fixed; right: 22px; bottom: 22px; z-index: 2000; display: none; max-width: 440px; padding: 14px 18px; border-radius: 14px; font-size: 13px; line-height: 1.5; white-space: pre-line;
       background: #0e1322; border: 1px solid var(--gold-border-hover); color: var(--gold-pale); box-shadow: var(--modal-shadow); }
 
+    /* ───────── Automated Polls ───────── */
+    input[type=time], input[type=date] {
+      width: 100%; padding: 11px 14px; border-radius: 11px; font: 500 14px var(--font-sans); color: var(--text-strong); outline: none; color-scheme: dark;
+      background: rgba(255,252,240,0.04); border: 1px solid var(--gold-border); transition: border-color .2s, box-shadow .2s;
+    }
+    input[type=time]:focus, input[type=date]:focus { border-color: var(--gold-border-hover); box-shadow: 0 0 0 3px rgba(196,164,95,0.14); }
+    .pollgrid { display: grid; gap: 16px; }
+    .pollcard { padding: 22px 26px; border-radius: 20px; background: linear-gradient(160deg, rgba(255,252,240,0.04), rgba(10,12,22,0.85)); border: 1px solid var(--gold-border); box-shadow: var(--card-shadow); display: grid; gap: 14px; }
+    .pollcard.off { opacity: .78; }
+    .pollhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+    .pollhead h3 { font-family: var(--font-serif); font-size: 19px; font-weight: 600; color: var(--text-strong); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pollmeta { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 22px; }
+    .pollmeta .k { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; font-weight: 700; color: rgba(196,164,95,0.7); margin-bottom: 5px; }
+    .pollmeta .v { font-size: 13.5px; color: var(--text-body); line-height: 1.5; }
+    .pollq { font-size: 15px; font-weight: 600; color: var(--text-strong); }
+    .polloptions { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-muted); line-height: 1.6; }
+    .nextlist { list-style: none; display: grid; gap: 5px; font-size: 13px; color: var(--text-body); }
+    .nextlist li { display: flex; gap: 10px; align-items: baseline; }
+    .nextlist li span { font-size: 11px; color: var(--text-faint); }
+    .optrow { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; align-items: center; }
+    .iconbtn { width: 34px; height: 34px; border-radius: 9px; cursor: pointer; display: inline-grid; place-items: center; font-size: 14px; color: var(--gold-pale); background: rgba(196,164,95,0.07); border: 1px solid var(--gold-border); }
+    .iconbtn:hover:not(:disabled) { background: rgba(196,164,95,0.18); }
+    .iconbtn:disabled { opacity: .3; cursor: not-allowed; }
+    .rulerow { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--gold-border); background: rgba(255,252,240,0.025); }
+    .rulerow textarea { min-height: 84px; }
+    .modal .box.wide { width: min(860px, 100%); }
+    pre.json { white-space: pre-wrap; word-break: break-word; font: 500 12px ui-monospace, Menlo, monospace; padding: 12px 14px; border-radius: 10px; color: var(--text-body); background: rgba(8,10,18,0.7); border: 1px solid var(--gold-border); max-height: 260px; overflow: auto; }
+    .counter { font-size: 11px; color: var(--text-faint); text-align: right; }
+    .counter.over { color: var(--crimson-soft); }
+    .field > label.switch { text-transform: none; letter-spacing: 0; }
+
     @media (max-width: 960px) { .stats { grid-template-columns: repeat(2, 1fr); } .grid2 { grid-template-columns: 1fr; } }
     @media (max-width: 640px) { body { padding: 10px; } .card, .header { padding: 20px 18px; } .two { grid-template-columns: 1fr; } .stats { grid-template-columns: 1fr 1fr; } .stat .value { font-size: 26px; } }
   </style>
@@ -259,6 +290,7 @@
       <button class="tab" data-view="recipients">Recipients <span class="count" id="recipCount">0</span></button>
       <button class="tab" data-view="schedule">Schedule</button>
       <button class="tab" data-view="message">Message</button>
+      <button class="tab" data-view="polls">Automated Polls <span class="count" id="pollCount">0</span></button>
       <button class="tab" data-view="history">History <span class="count bad" id="failCount" style="display:none">0</span></button>
     </nav>
 
@@ -442,6 +474,67 @@
       </div>
     </section>
 
+    <!-- ═════════ AUTOMATED POLLS ═════════ -->
+    <section class="view" id="view-polls">
+      <div class="notice err" id="pollSetupBanner" style="display:none"></div>
+      <div class="card">
+        <div class="eyebrow">Automated polls</div>
+        <h2>Scheduled WhatsApp polls</h2>
+        <p class="lede">Polls are sent by the server on their schedule — even when this page is closed, you are signed out, or no device is online. Each poll is sent once per slot; duplicates are blocked.</p>
+        <div class="stack">
+          <div class="bar">
+            <button class="btn btn-gold" id="pollNewBtn">＋ New automation</button>
+            <button class="btn btn-ghost btn-sm" id="pollRefreshBtn">Refresh</button>
+            <span class="spacer"></span>
+            <span class="pill" id="pollSchedulerChip">Scheduler…</span>
+          </div>
+        </div>
+      </div>
+      <div class="pollgrid" id="pollList"><div class="empty">Loading…</div></div>
+
+      <div class="card">
+        <div class="eyebrow">Private answers</div>
+        <h2>Automated responses</h2>
+        <p class="lede">What happened with poll votes over the last 7 days: who qualified, what was queued, duplicates skipped and anything that needs your review. Phone numbers are shown masked.</p>
+        <div class="stack">
+          <div class="stats" id="respStats"></div>
+          <div class="bar">
+            <select id="respAuto" style="max-width:260px" aria-label="Automation"><option value="">All automations</option></select>
+            <div class="seg" id="respFilter"><button class="active" data-f="">All</button><button data-f="review">Needs review</button><button data-f="problems">Problems</button><button data-f="live">Live</button><button data-f="preview">Preview</button></div>
+            <span class="spacer"></span>
+            <button class="btn btn-ghost btn-sm" id="respRefreshBtn">Update delivery status</button>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>Time</th><th>Automation / group</th><th>Answer</th><th>Mode</th><th>Result</th><th class="num">Eligible</th><th class="num">Queued</th><th class="num">Duplicates</th><th class="num">Review</th><th></th></tr></thead>
+              <tbody id="respRows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="bar"><button class="btn btn-quiet btn-sm" id="respMore">Load more</button><span class="hint" id="respCount"></span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">Audit trail</div>
+        <h2>Poll execution history</h2>
+        <p class="lede">Every scheduled, manual and test send — and every automatic reply — with the Green API response and any error. Private numbers are stored masked.</p>
+        <div class="stack">
+          <div class="bar">
+            <select id="pollHistAuto" style="max-width:260px" aria-label="Automation"><option value="">All automations</option></select>
+            <div class="seg" id="pollHistTabs"><button class="active" data-f="">All</button><button data-f="sent">Delivered</button><button data-f="failed">Failed</button></div>
+            <div class="seg" id="pollHistKind"><button class="active" data-k="">Polls &amp; replies</button><button data-k="poll">Polls</button><button data-k="reply">Replies</button></div>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>Time</th><th>Automation</th><th>Type</th><th>Group / recipient</th><th>Status</th><th>HTTP</th><th></th></tr></thead>
+              <tbody id="pollHist"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="bar"><button class="btn btn-quiet btn-sm" id="pollMoreHist">Load more</button><span class="hint" id="pollHistCount"></span></div>
+        </div>
+      </div>
+    </section>
+
     <!-- ═════════ HISTORY ═════════ -->
     <section class="view" id="view-history">
       <div class="card">
@@ -472,6 +565,106 @@
     <div class="foot"><button class="btn btn-quiet" id="modalCancel">Cancel</button><button class="btn btn-gold" id="modalOk">Send</button></div>
   </div></div>
   <div class="toast" id="toast"></div>
+
+  <div class="modal" id="pollEditor"><div class="box wide">
+    <div class="head"><div class="eyebrow" id="peEyebrow">Automation</div><h2 id="peTitle" style="font-family:var(--font-serif);font-size:22px;color:var(--text-strong)">New automated poll</h2></div>
+    <div class="body" style="gap:18px">
+      <div class="field"><label for="peName">Name</label><input id="peName" type="text" maxlength="80" placeholder="e.g. NCLEX GROUP F — attendance" /></div>
+
+      <div class="field">
+        <label>WhatsApp groups</label>
+        <div class="chips" id="peGroups"></div>
+        <div class="bar">
+          <input id="peChatInput" type="text" list="peChatList" placeholder="Group ID — type, or press “Load from WhatsApp” and pick a group" style="flex:1;min-width:200px" aria-label="Group chat ID" autocomplete="off" /><datalist id="peChatList"></datalist>
+          <input id="peChatLabel" type="text" placeholder="Label (optional)" style="width:170px" aria-label="Group label" />
+          <button class="btn btn-ghost btn-sm" id="peAddChat" type="button">Add</button>
+          <button class="btn btn-quiet btn-sm" id="peDiscover" type="button">Load from WhatsApp</button>
+        </div>
+        <span class="hint">Groups come from Group Manager (active groups with a linked WhatsApp chat). Select one or more; the poll is sent to every selected group at each execution.</span>
+      </div>
+
+      <div class="field">
+        <label for="peQuestion">Poll question</label>
+        <textarea id="peQuestion" style="min-height:70px" maxlength="400"></textarea>
+        <div class="counter" id="peQCount"></div>
+      </div>
+
+      <div class="field">
+        <label>Answer options</label>
+        <div style="display:grid;gap:8px" id="peOptions"></div>
+        <div class="bar"><button class="btn btn-ghost btn-sm" id="peAddOpt" type="button">＋ Add option</button><span class="hint" id="peOptHint">2–12 options, up to 100 characters each.</span></div>
+        <label class="switch" style="margin-top:6px"><input type="checkbox" id="peMulti" /><span class="track"></span><span class="text" id="peMultiLabel">Single answer</span></label>
+      </div>
+
+      <div class="field"><label>Days of the week</label><div class="chips" id="peDays"></div><span class="hint" id="peDaysHint"></span></div>
+      <div class="two">
+        <div class="field"><label for="peTime">Send time</label><input id="peTime" type="time" value="12:00" /></div>
+        <div class="field"><label for="peTz">Time zone</label><input id="peTz" type="text" list="tzList" value="America/Los_Angeles" /><datalist id="tzList"></datalist></div>
+      </div>
+      <div class="two">
+        <div class="field"><label for="peExpires">Schedule expiration (optional)</label><input id="peExpires" type="date" /><span class="hint">Last day it may run. Leave empty to run until you disable it.</span></div>
+        <div class="field"><label>Next 5 executions</label><ul class="nextlist" id="peNext"><li>—</li></ul></div>
+      </div>
+      <span class="hint">Daylight-saving changes are handled automatically: the poll always goes out at the chosen local time.</span>
+
+      <details class="plain" id="peAbsentBox">
+        <summary>Mark students absent in the Calendar</summary>
+        <div class="stack">
+          <div class="field">
+            <label for="peAbsent">When a student votes for…</label>
+            <select id="peAbsent"></select>
+            <span class="hint">…they are marked absent in Calendar-NEW for that class day — only if they have a red dot (an unpaid class) that day; anyone else is ignored (the same absence you add by hand — remove it there with “Remove absent status”). An absence you remove is never re-applied; if the student changes their vote to another answer, the absence created here is removed. Uses the Delivery mode, recipient limit and excluded numbers below.</span>
+          </div>
+        </div>
+      </details>
+
+      <details class="plain" id="peRepliesBox">
+        <summary>Private answers to poll votes</summary>
+        <div class="stack">
+          <label class="switch"><input type="checkbox" id="peReplies" /><span class="track"></span><span class="text" id="peRepliesLabel">Private answers off</span></label>
+          <p class="hint">When a student votes for an answer below that has a message, they receive it privately. Every vote is still verified — original poll, scheduled day and date, group membership and duplicates — before anything is sent. Changes apply immediately and keep working while the poll schedule is paused; switch them off here to stop them.</p>
+          <div class="two">
+            <div class="field">
+              <label>Delivery mode</label>
+              <div class="seg" id="peModeSeg"><button type="button" data-m="preview">Preview (verify only)</button><button type="button" data-m="live">Live</button></div>
+              <span class="hint" id="peModeHint"></span>
+            </div>
+            <div class="field">
+              <label for="peMaxRecipients">Recipient limit</label>
+              <input id="peMaxRecipients" type="number" min="1" max="500" value="35" />
+              <span class="hint">If more students than this qualify for one answer, nothing is sent for it (safety check).</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="peExcluded">Excluded numbers</label>
+            <textarea id="peExcluded" style="min-height:70px" placeholder="+1 909 555 1234&#10;+1 818 555 9876"></textarea>
+            <span class="hint">One per line. These numbers never receive automated answers. The WhatsApp account owner is always excluded.</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="peAllowPrev" /><span class="track"></span><span class="text" id="peAllowPrevLabel">Only answer votes on today's poll</span></label>
+          <span class="hint">When on, votes on an earlier scheduled day's poll (up to 7 days old) are answered too; each student still gets one message per poll.</span>
+          <div style="display:grid;gap:12px" id="peRules"></div>
+        </div>
+      </details>
+
+      <details class="plain">
+        <summary>Test before activating</summary>
+        <div class="stack">
+          <p class="hint">Sends the poll — clearly marked as a test — to one private number only, never to the groups. Vote on it in WhatsApp and you receive the response message for that answer (marked as a test; no Calendar change).</p>
+          <div class="bar">
+            <input id="peTestPhone" type="text" placeholder="+1 909 555 1234" style="flex:1;min-width:220px" aria-label="Test WhatsApp number" />
+            <button class="btn btn-ghost" id="peTestBtn" type="button">Send test poll</button>
+          </div>
+        </div>
+      </details>
+    </div>
+    <div class="foot"><button class="btn btn-quiet" id="peCancel" type="button">Cancel</button><button class="btn btn-gold" id="peSave" type="button">Save automation</button></div>
+  </div></div>
+
+  <div class="modal" id="pollDetail"><div class="box wide">
+    <div class="head"><div class="eyebrow">Execution details</div><h2 id="pdTitle" style="font-family:var(--font-serif);font-size:22px;color:var(--text-strong)"></h2></div>
+    <div class="body" id="pdBody"></div>
+    <div class="foot"><button class="btn btn-quiet" id="pdClose" type="button">Close</button></div>
+  </div></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.1"></script>
   <script src="shared-auth.js"></script>
@@ -921,11 +1114,698 @@
       $('vars').append(b);
     });
 
+    // ───────── Automated polls ─────────
+    const POLL_FN_URL = SUPABASE_URL + '/functions/v1/whatsapp-polls';
+    const POLL_TYPES = { scheduled: 'Scheduled', manual: 'Send now', test: 'Test', reply: 'Auto-reply', reply_test: 'Reply test' };
+    const polls = { data: null, editing: null, chats: [], opts: [], cardTab: {}, histOffset: 0, histStatus: '', histKind: '', histAuto: '', previewTimer: null };
+
+    async function pollApi(action, payload = {}) {
+      const { data: { session } } = await supabaseClient.auth.getSession();
+      if (!session) throw new Error('Please sign in again');
+      const res = await fetch(POLL_FN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.access_token, apikey: SUPABASE_ANON_KEY },
+        body: JSON.stringify({ action, ...payload })
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { /* non-JSON error body */ }
+      if (!res.ok) { const err = new Error((data && data.error) || ('Request failed (' + res.status + ')')); err.code = data && data.code; err.status = res.status; throw err; }
+      return data;
+    }
+    function fmtZoned(iso, tz, withZone = true) {
+      try { return new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: tz, timeZoneName: withZone ? 'short' : undefined }); }
+      catch (_) { return new Date(iso).toLocaleString(); }
+    }
+    const fmtStamp = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    const pollTag = (text, cls) => el('span', { class: 'tag' + (cls ? ' ' + cls : ''), text });
+
+    async function loadPolls() {
+      try {
+        polls.data = await pollApi('get_state');
+        $('pollSetupBanner').style.display = polls.data.configured ? 'none' : '';
+        if (!polls.data.configured) $('pollSetupBanner').textContent = 'Green API credentials are not configured on the server (GREEN_API_URL / GREEN_API_INSTANCE_ID / GREEN_API_TOKEN). Polls cannot be sent until they are set.';
+        renderPolls();
+        await loadPollHistory(true);
+        try { await loadResponses(true); } catch (e) {
+          $('respRows').replaceChildren(el('tr', {}, el('td', { colspan: '10', class: 'empty', text: 'Automated responses could not load: ' + e.message })));
+        }
+      } catch (e) {
+        const b = $('pollSetupBanner'); b.style.display = '';
+        b.textContent = (e.status === 404 || /failed to fetch/i.test(e.message)
+          ? 'The Automated Polls server is not deployed yet. Run create-whatsapp-automated-polls.sql in the Supabase SQL editor and deploy the whatsapp-polls function (instructions are at the top of that file).'
+          : 'Automated Polls could not load: ' + e.message);
+        $('pollList').replaceChildren(el('div', { class: 'card empty', text: 'Nothing to show yet.' }));
+      }
+    }
+
+    function pollStatusOf(a) {
+      if (a.expired) return { label: 'Expired', cls: 'bad' };
+      if (a.status === 'active') return { label: 'Active', cls: 'ok' };
+      if (a.status === 'paused') return { label: 'Paused', cls: 'warn' };
+      return { label: 'Disabled', cls: '' };
+    }
+
+    function renderPolls() {
+      const d = polls.data; if (!d) return;
+      $('pollCount').textContent = d.automations.length;
+
+      const chip = $('pollSchedulerChip');
+      const tick = d.scheduler && d.scheduler.last_tick_at ? Date.now() - Date.parse(d.scheduler.last_tick_at) : null;
+      const anyActive = d.automations.some((a) => a.status === 'active');
+      if (tick !== null && tick < 180000) { chip.textContent = 'Scheduler running · checked ' + Math.max(1, Math.round(tick / 1000)) + 's ago'; chip.className = 'pill ok'; }
+      else if (tick !== null) { chip.textContent = 'Scheduler last checked ' + fmtStamp(d.scheduler.last_tick_at); chip.className = 'pill ' + (anyActive ? 'bad' : 'warn'); }
+      else { chip.textContent = 'Scheduler has not run yet'; chip.className = 'pill ' + (anyActive ? 'bad' : 'warn'); }
+
+      const sel = $('pollHistAuto'); const keep = sel.value;
+      sel.replaceChildren(el('option', { value: '', text: 'All automations' }), ...d.automations.map((a) => el('option', { value: a.id, text: a.name })));
+      sel.value = keep;
+      const rsel = $('respAuto'); const rkeep = rsel.value;
+      rsel.replaceChildren(el('option', { value: '', text: 'All automations' }), ...d.automations.map((a) => el('option', { value: a.id, text: a.name })));
+      rsel.value = rkeep;
+
+      const list = $('pollList');
+      if (!d.automations.length) { list.replaceChildren(el('div', { class: 'card empty', text: 'No automated polls yet. Press “New automation” to create one.' })); return; }
+      list.replaceChildren(...d.automations.map(pollCard));
+    }
+
+    function pollCard(a) {
+      const st = pollStatusOf(a);
+      const running = a.status === 'active' && !a.expired;
+      const head = el('div', { class: 'pollhead' },
+        el('div', {}, el('h3', {}, a.name, pollTag(st.label, st.cls), a.replies_enabled ? pollTag('Private answers ' + (a.response_mode === 'live' ? 'live' : 'preview'), a.response_mode === 'live' ? 'ok' : 'warn') : null)),
+        el('label', { class: 'switch' }, (() => { const cb = el('input', { type: 'checkbox' }); cb.checked = a.status === 'active'; cb.addEventListener('change', () => guarded(null, () => pollSetStatus(a.id, cb.checked ? 'active' : 'disabled'))); return cb; })(),
+          el('span', { class: 'track' }), el('span', { class: 'text', text: a.status === 'active' ? 'Enabled' : 'Enable' })));
+
+      const legacy = a.legacy_cron_job
+        ? (a.legacy_handoff_confirmed
+          ? el('div', { class: 'hint', text: '✓ Migrated from cron-job.org — that job is retired; this is now the only scheduler for this poll.' })
+          : el('div', { class: 'notice', style: 'padding:10px 14px;font-size:12px' }, el('span', {}, el('strong', { text: 'Migrated from cron-job.org · ' }),
+            'Still disabled here so nothing is sent twice. Test it, then disable the cron-job.org job (' + a.legacy_cron_job.split('·').slice(1, 3).join('·').trim() + ') and switch this on — only one scheduler may own each poll.')))
+        : null;
+
+      const last = a.last_run_at
+        ? el('div', { class: 'v' }, fmtZoned(a.last_run_at, a.timezone), ' ', pollTag(a.last_run_status === 'sent' ? 'Delivered' : a.last_run_status === 'partial' ? 'Partly delivered' : 'Failed', a.last_run_status === 'sent' ? 'ok' : a.last_run_status === 'partial' ? 'warn' : 'bad'),
+          a.last_run_summary ? el('div', { class: 'meta', text: a.last_run_summary }) : null)
+        : el('div', { class: 'v', text: 'Never run' });
+
+      const next = el('ul', { class: 'nextlist' }, ...(a.next_runs.length
+        ? a.next_runs.map((iso) => el('li', {}, fmtZoned(iso, a.timezone), el('span', { text: 'your time: ' + fmtZoned(iso, Intl.DateTimeFormat().resolvedOptions().timeZone, true) })))
+        : [el('li', { text: a.expired ? 'This schedule has expired.' : 'No upcoming executions.' })]));
+
+      const absenceLine = a.response_absent_option ? el('div', { class: 'meta', text: '🗓️ Marks absent in Calendar: ' + a.response_absent_option }) : null;
+      const answers = a.replies_enabled || a.response_absent_option
+        ? el('div', { class: 'v' }, pollTag(a.response_mode === 'live' ? 'Live' : 'Preview', a.response_mode === 'live' ? 'ok' : 'warn'),
+          a.replies_enabled ? el('div', { class: 'meta', text: a.reply_rules.length + ' answer message(s) · limit ' + a.response_max_recipients + (a.response_excluded_numbers.length ? ' · ' + a.response_excluded_numbers.length + ' excluded' : '') + (a.response_allow_previous_days ? ' · earlier days on' : '') }) : el('div', { class: 'meta', text: 'Messages off' }),
+          absenceLine)
+        : el('div', { class: 'v', text: a.reply_rules.length ? 'Off' : 'Not set up' });
+
+      const meta = el('div', { class: 'pollmeta' },
+        el('div', {}, el('div', { class: 'k', text: 'Groups' }), el('div', { class: 'v' }, ...a.chats.map((c) => pollTag(c.label, '')))),
+        el('div', {}, el('div', { class: 'k', text: 'Schedule' }), el('div', { class: 'v', text: a.schedule_text + (a.expires_on ? ' · until ' + a.expires_on : '') })),
+        el('div', {}, el('div', { class: 'k', text: 'Last execution' }), last),
+        el('div', {}, el('div', { class: 'k', text: 'Private answers' }), answers));
+
+      const poll = el('div', {}, el('div', { class: 'k', style: 'font-size:10px;letter-spacing:2px;text-transform:uppercase;font-weight:700;color:rgba(196,164,95,0.7);margin-bottom:5px', text: 'Poll' }),
+        el('div', { class: 'pollq', text: a.question }),
+        el('ol', { class: 'polloptions' }, ...a.options.map((o) => el('li', { text: o }))),
+        el('div', { class: 'hint', text: a.multiple_answers ? 'Multiple answers allowed' : 'Single answer' }));
+
+      const nextBox = el('details', { class: 'plain' }, el('summary', { text: 'Next 5 executions' }), el('div', { class: 'stack' },
+        running ? null : el('p', { class: 'hint', text: 'Not running while ' + (a.status === 'paused' ? 'paused' : 'disabled') + ' — these are the times it will use once enabled.' }), next));
+
+      const act = (label, cls, fn) => { const b = el('button', { class: 'btn btn-sm ' + cls, type: 'button', text: label }); b.addEventListener('click', () => guarded(b, fn)); return b; };
+      const bar = el('div', { class: 'bar' },
+        act('Send now', 'btn-gold', () => pollSendNow(a)),
+        act('Test', 'btn-ghost', () => pollTestSaved(a)),
+        act('Edit', 'btn-ghost', async () => openPollEditor(a)),
+        act('Duplicate', 'btn-ghost', async () => { await pollApi('duplicate', { id: a.id }); toast('Duplicated — the copy is disabled until you enable it'); await loadPolls(); }),
+        a.status === 'active' ? act('Pause', 'btn-quiet', () => pollSetStatus(a.id, 'paused')) : null,
+        a.status === 'paused' ? act('Resume', 'btn-quiet', () => pollSetStatus(a.id, 'active')) : null,
+        a.reply_rules.length ? act(a.replies_enabled ? 'Answers off' : 'Answers on', 'btn-quiet', () => pollSetResponses(a, { enabled: !a.replies_enabled })) : null,
+        (a.replies_enabled || a.response_absent_option) ? act(a.response_mode === 'live' ? 'Switch to Preview' : 'Go Live', 'btn-quiet', () => pollSetResponses(a, { mode: a.response_mode === 'live' ? 'preview' : 'live' })) : null,
+        act('History', 'btn-quiet', async () => { $('pollHistAuto').value = a.id; polls.histAuto = a.id; await loadPollHistory(true); $('pollHist').scrollIntoView({ behavior: 'smooth', block: 'center' }); }),
+        el('span', { class: 'spacer' }),
+        act('Delete', 'btn-danger', () => pollDelete(a)));
+
+      const tabBar = el('div', { class: 'seg', style: 'justify-self:start' });
+      const overview = el('div', { style: 'display:grid;gap:14px' }, legacy, poll, meta, nextBox, bar);
+      const response = pollResponsePanel(a);
+      const tabBtns = [['overview', 'Poll'], ['response', 'Response message' + (a.replies_enabled ? (a.response_mode === 'live' ? ' · Live' : ' · Preview') : '')]].map(([key, label]) => {
+        const b = el('button', { type: 'button', text: label }); b.addEventListener('click', () => showTab(key)); b.dataset.tab = key; return b;
+      });
+      const showTab = (key) => {
+        polls.cardTab[a.id] = key;
+        overview.style.display = key === 'overview' ? 'grid' : 'none';
+        response.style.display = key === 'response' ? 'grid' : 'none';
+        tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
+      };
+      tabBar.append(...tabBtns);
+      const card = el('div', { class: 'pollcard' + (running ? '' : ' off') }, head, tabBar, overview, response);
+      showTab(polls.cardTab[a.id] || 'overview');
+      return card;
+    }
+
+    // Default response: the message the previous Cloudflare Worker sent when a student confirmed attendance.
+    const DEFAULT_RESPONSE_MESSAGE = [
+      '✅ *Attendance Confirmed*', '', 'Thank you for confirming your attendance for today\'s class!', '',
+      'As a friendly reminder, please ensure that your class payment is completed before the session begins.', '',
+      '*Please note that incomplete payments may result in restricted access to today\'s class.*', '',
+      'If you have already completed your payment, kindly disregard this reminder.', '',
+      '🔗 *Student Portal:*', 'https://student.richyfesta.com', '', 'Looking forward to seeing you in class! 😊'
+    ].join('\n');
+
+    // The "Response message" tab of a poll card: edit the private answer for each poll answer, per group if needed.
+    function pollResponsePanel(a) {
+      const st = {
+        enabled: !!a.replies_enabled, mode: a.response_mode, absent: a.response_absent_option || '',
+        rules: a.options.map((t) => {
+          const r = a.reply_rules.find((x) => x.option === t);
+          return { text: t, reply: r ? r.message : '', groups: r && r.groups ? { ...r.groups } : {}, id: r ? r.id : undefined, legacy: !!(r && r.legacy_key) };
+        })
+      };
+      const draft = () => ({
+        id: a.id, name: a.name, chats: a.chats, question: a.question, options: a.options, multiple_answers: a.multiple_answers, days_of_week: a.days_of_week,
+        send_time: a.send_time, timezone: a.timezone, expires_on: a.expires_on || '', replies_enabled: st.enabled, response_mode: st.mode,
+        response_max_recipients: a.response_max_recipients, response_excluded_numbers: a.response_excluded_numbers, response_allow_previous_days: a.response_allow_previous_days, response_absent_option: st.absent,
+        reply_rules: st.rules.map((o) => ({ id: o.id, option: o.text, message: (o.reply || '').trim(), legacy_key: o.legacy === true,
+          groups: Object.fromEntries(Object.entries(o.groups).filter(([cid, t]) => a.chats.some((c) => c.chat_id === cid) && (t || '').trim())) }))
+      });
+      const vars = () => ({ group_name: a.chats[0] ? a.chats[0].label : 'Your group', class_date: new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), option: '', question: a.question });
+
+      const enable = el('input', { type: 'checkbox' }); enable.checked = st.enabled;
+      const enableText = el('span', { class: 'text', text: st.enabled ? 'Private answers on' : 'Private answers off' });
+      enable.addEventListener('change', () => { st.enabled = enable.checked; enableText.textContent = st.enabled ? 'Private answers on' : 'Private answers off'; });
+      const modeSeg = el('div', { class: 'seg' });
+      const modeHint = el('span', { class: 'hint' });
+      const setMode = (m) => {
+        st.mode = m;
+        modeSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.m === m));
+        modeHint.textContent = m === 'live' ? 'Students receive the message as soon as they vote.' : 'Votes are verified and logged, but nothing is sent.';
+      };
+      [['preview', 'Preview'], ['live', 'Live']].forEach(([m, label]) => {
+        const b = el('button', { type: 'button', text: label }); b.dataset.m = m;
+        b.addEventListener('click', async () => {
+          if (m === st.mode) return;
+          if (m === 'live' && !(await customConfirm('Switch to Live?', 'After you save, students who vote for an answer with a message receive it privately as soon as they vote.'))) return;
+          setMode(m);
+        });
+        modeSeg.append(b);
+      });
+      setMode(st.mode);
+
+      const testMsg = (btn, o, chat_id) => guarded(btn, async () => {
+        if (!(o.reply || '').trim() && !(o.groups[chat_id] || '').trim()) throw new Error('Write the message first');
+        const phone = await pollTestPhone(); if (!phone) return;
+        const r = await pollApi('test_reply', { automation: draft(), option: o.text, chat_id, phone });
+        toast('Test message sent to ' + r.sent_to);
+      });
+
+      const rulesBox = el('div', { style: 'display:grid;gap:12px' });
+      const renderRules = () => {
+        rulesBox.replaceChildren(...st.rules.map((o) => {
+          const v = () => ({ ...vars(), option: o.text });
+          const def = messageEditor(o.reply, 'Message sent privately to students who vote for this answer (leave empty for no message)', () => 'No message for this answer', v, (t) => { o.reply = t; });
+          const useDefault = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: 'Use default message' });
+          useDefault.addEventListener('click', () => { o.reply = DEFAULT_RESPONSE_MESSAGE; renderRules(); toast('Default message inserted — press Save to keep it'); });
+          const test = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Send test message' });
+          test.addEventListener('click', () => testMsg(test, o, a.chats[0] ? a.chats[0].chat_id : ''));
+          const setCount = Object.values(o.groups).filter((t) => (t || '').trim()).length;
+          const groupsBox = a.chats.length > 1 || setCount ? el('details', { class: 'plain' }, el('summary', { text: 'Different message per group (' + setCount + ' set)' }),
+            el('div', { class: 'stack' }, ...a.chats.map((c) => {
+              const ed = messageEditor(o.groups[c.chat_id] || '', 'Empty = this group receives the default message', () => o.reply || 'Default message', v, (t) => { o.groups[c.chat_id] = t; });
+              const t = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Send test message' });
+              t.addEventListener('click', () => testMsg(t, o, c.chat_id));
+              return el('div', { class: 'rulerow' }, el('div', { class: 'label-sm', text: c.label }), ed.node, el('div', { class: 'bar' }, t));
+            }))) : null;
+          return el('div', { class: 'rulerow' }, el('div', { class: 'label-sm', text: 'If they vote: ' + o.text }), def.node, groupsBox, el('div', { class: 'bar' }, useDefault, test));
+        }));
+      };
+      renderRules();
+
+      const save = el('button', { class: 'btn btn-gold', type: 'button', text: 'Save response messages' });
+      save.addEventListener('click', () => guarded(save, async () => {
+        await pollApi('save', { automation: draft() });
+        toast('Response messages saved — new votes use them immediately');
+        await loadPolls();
+      }));
+      const summary = a.reply_rules.length
+        ? 'Limit ' + a.response_max_recipients + ' · ' + a.response_excluded_numbers.length + ' excluded number(s) · ' + (a.response_allow_previous_days ? 'earlier days answered' : 'today\'s poll only') + ' — change these under Edit.'
+        : 'No response message yet. “Use default message” inserts the standard attendance confirmation.';
+      const absentSel = el('select', { 'aria-label': 'Answer that marks a student absent in the Calendar' },
+        el('option', { value: '', text: 'Nobody — don\'t mark absences' }), ...a.options.map((o) => el('option', { value: o, text: o })));
+      absentSel.value = st.absent;
+      absentSel.addEventListener('change', () => { st.absent = absentSel.value; });
+      const absentBox = el('div', { class: 'rulerow' }, el('div', { class: 'label-sm', text: '🗓️ Mark absent in the Calendar when a student votes for' }), absentSel,
+        el('span', { class: 'hint', text: 'Marks a student absent in Calendar-NEW for that class day — only students with a red dot (unpaid class) that day; everyone else is ignored. It is the same absence you add by hand; remove it there with “Remove absent status” — it is never re-applied. If the student changes their vote, the absence created here is removed. Follows the mode above (Preview marks nobody).' }));
+      return el('div', { style: 'display:grid;gap:14px' },
+        el('div', { class: 'bar' }, el('label', { class: 'switch' }, enable, el('span', { class: 'track' }), enableText), el('span', { class: 'spacer' }), modeSeg),
+        modeHint, el('div', { class: 'hint', text: summary }), absentBox, rulesBox, el('div', { class: 'bar' }, el('span', { class: 'spacer' }), save));
+    }
+
+    async function pollSetStatus(id, status, confirmed) {
+      try {
+        await pollApi('set_status', { id, status, confirm_legacy_disabled: confirmed === true });
+        toast(status === 'active' ? 'Automation is on — it will run on its schedule' : status === 'paused' ? 'Paused — nothing will be sent until you resume' : 'Disabled');
+      } catch (e) {
+        if (e.code === 'legacy_confirm_required') {
+          const ok = await customConfirm('Is the cron-job.org job disabled?', e.message + '\n\nSwitching this on while the cron-job.org job is still enabled would post the poll twice.');
+          if (ok) return pollSetStatus(id, status, true);
+        } else { toast('⚠️ ' + e.message, 7000); }
+      }
+      await loadPolls();
+    }
+
+    async function pollSetResponses(a, patch) {
+      if (patch.mode === 'live' && !(await customConfirm('Go Live for “' + a.name + '”?', 'Students who vote for an answer with a message will receive it privately' + (a.response_absent_option ? ', and students who vote “' + a.response_absent_option + '” will be marked absent in the Calendar,' : '') + ' as soon as they vote.'))) return;
+      if (patch.enabled === true && a.response_mode === 'live' && !(await customConfirm('Turn private answers on?', 'This automation is in Live mode: students will start receiving the answer messages right away.'))) return;
+      await pollApi('set_responses', { id: a.id, ...patch });
+      toast(patch.mode ? 'Responses are now in ' + (patch.mode === 'live' ? 'Live' : 'Preview') + ' mode' : patch.enabled ? 'Private answers are on' : 'Private answers are off');
+      await loadPolls();
+    }
+
+    async function pollSendNow(a) {
+      const names = a.chats.map((c) => c.label).join(', ');
+      if (!(await customConfirm('Send “' + a.name + '” now?', 'The poll is posted immediately to: ' + names + '. Everyone in those groups will see it right away.'))) return;
+      const r = await pollApi('send_now', { id: a.id });
+      const ok = r.results.filter((x) => x.status === 'sent').length;
+      const lines = r.results.filter((x) => x.status !== 'sent').map((x) => '• ' + x.label + ': ' + (x.error || x.status));
+      toast('Sent to ' + ok + ' of ' + r.results.length + ' group(s)' + (lines.length ? '\n' + lines.join('\n') : ''), lines.length ? 9000 : 4500);
+      await loadPolls();
+    }
+
+    async function pollTestPhone() {
+      let phone = (polls.data && polls.data.test_phone) || '';
+      if (!phone) phone = await customPrompt('Test number', 'Enter the WhatsApp number that should receive the test poll.', '+1 909 555 1234');
+      return phone ? String(phone).trim() : '';
+    }
+    async function pollTestSaved(a) {
+      const phone = await pollTestPhone(); if (!phone) return;
+      const r = await pollApi('test', { id: a.id, phone });
+      toast('Test poll sent to ' + r.sent_to + ' (nothing was posted to the groups). Vote on it to receive the matching test response.', 9000); await loadPollHistory(true);
+    }
+
+    async function pollDelete(a) {
+      if (!(await customConfirm('Delete “' + a.name + '”?', 'The automation stops permanently. Its execution history is kept.', true))) return;
+      await pollApi('delete', { id: a.id }); toast('Deleted'); await loadPolls();
+    }
+
+    // ── editor ──
+    function ensureTzList() {
+      const dl = $('tzList'); if (dl.childElementCount) return;
+      let zones = ['America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'America/Phoenix', 'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto', 'Europe/London', 'Europe/Paris', 'Europe/Moscow', 'Asia/Yerevan', 'Asia/Dubai', 'Asia/Kolkata', 'Asia/Tokyo', 'Australia/Sydney', 'UTC'];
+      try { if (Intl.supportedValuesOf) zones = Intl.supportedValuesOf('timeZone'); } catch (_) { /* keep the short list */ }
+      dl.replaceChildren(...zones.map((z) => el('option', { value: z })));
+    }
+
+    function renderPeGroups() {
+      $('peGroups').replaceChildren(...polls.chats.map((c) => {
+        const cb = el('input', { type: 'checkbox' }); cb.checked = !!c.selected;
+        cb.addEventListener('change', () => { c.selected = cb.checked; applyGroupDays(); renderPeRules(); });
+        return el('label', { class: 'chipcheck', title: c.chat_id }, cb, c.label);
+      }), ...(polls.unlinked || []).map((name) => {
+        const cb = el('input', { type: 'checkbox' }); cb.disabled = true;
+        return el('label', { class: 'chipcheck', style: 'opacity:.45;cursor:not-allowed', title: 'Active in Group Manager, but no WhatsApp chat is linked yet (WhatsApp Automation → Message → group chats)' }, cb, name + ' · no chat linked');
+      }));
+      if (!polls.chats.length && !(polls.unlinked || []).length) $('peGroups').replaceChildren(el('span', { class: 'hint', text: 'No groups yet — add a group ID below or load them from WhatsApp.' }));
+    }
+    function addPeChat(chat_id, label, selected, extra) {
+      const ex = polls.chats.find((c) => c.chat_id === chat_id);
+      if (ex) { ex.selected = ex.selected || selected; if (extra && !ex.days) { ex.days = extra.days; ex.schedule = extra.schedule; } return; }
+      polls.chats.push({ chat_id, label: label || chat_id, selected, ...(extra ? { days: extra.days, schedule: extra.schedule } : {}) });
+    }
+    // Picking groups sets the days to their class days from Group Manager (union when several groups are picked).
+    function applyGroupDays() {
+      const picked = polls.chats.filter((c) => c.selected && Array.isArray(c.days) && c.days.length);
+      if (!picked.length) { $('peDaysHint').textContent = ''; return; }
+      const days = new Set(picked.flatMap((c) => c.days));
+      document.querySelectorAll('#peDays input').forEach((i) => { i.checked = days.has(Number(i.dataset.d)); });
+      $('peDaysHint').textContent = 'Set from Group Manager — ' + picked.map((c) => c.label + ': ' + c.schedule).join(' · ') + '. You can still adjust the days.';
+      schedulePePreview();
+    }
+
+    function renderPeOptions() {
+      const box = $('peOptions');
+      box.replaceChildren(...polls.opts.map((o, i) => {
+        const input = el('input', { type: 'text', maxlength: '100', placeholder: 'Answer ' + (i + 1), 'aria-label': 'Answer option ' + (i + 1) }); input.value = o.text;
+        input.addEventListener('input', () => { o.text = input.value; renderPeRules(); });
+        const up = el('button', { class: 'iconbtn', type: 'button', title: 'Move up', text: '↑' }); up.disabled = i === 0;
+        const down = el('button', { class: 'iconbtn', type: 'button', title: 'Move down', text: '↓' }); down.disabled = i === polls.opts.length - 1;
+        const del = el('button', { class: 'iconbtn', type: 'button', title: 'Remove', text: '✕' }); del.disabled = polls.opts.length <= 2;
+        up.addEventListener('click', () => { [polls.opts[i - 1], polls.opts[i]] = [polls.opts[i], polls.opts[i - 1]]; renderPeOptions(); });
+        down.addEventListener('click', () => { [polls.opts[i + 1], polls.opts[i]] = [polls.opts[i], polls.opts[i + 1]]; renderPeOptions(); });
+        del.addEventListener('click', () => { polls.opts.splice(i, 1); renderPeOptions(); });
+        return el('div', { class: 'optrow' }, input, up, down, del);
+      }));
+      $('peAddOpt').disabled = polls.opts.length >= 12;
+      renderPeRules();
+    }
+
+    function waRich(text) {
+      const frag = document.createDocumentFragment();
+      text.split(/(```[\s\S]+?```|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~)/g).forEach((part) => {
+        if (/^```[\s\S]+```$/.test(part)) frag.append(el('code', { text: part.slice(3, -3) }));
+        else if (/^\*[^*\n]+\*$/.test(part)) frag.append(el('strong', { text: part.slice(1, -1) }));
+        else if (/^_[^_\n]+_$/.test(part)) frag.append(el('em', { text: part.slice(1, -1) }));
+        else if (/^~[^~\n]+~$/.test(part)) frag.append(el('s', { text: part.slice(1, -1) }));
+        else frag.append(document.createTextNode(part));
+      });
+      return frag;
+    }
+    function peSampleVars(o) {
+      const g = polls.chats.find((c) => c.selected);
+      return { group_name: g ? g.label : 'Your group', class_date: new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), option: o.text.trim(), question: $('peQuestion').value.trim() };
+    }
+    const fillVars = (t, vars) => t.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+
+    // Message editor: WhatsApp formatting buttons, variable chips, live preview.
+    function messageEditor(value, placeholder, fallback, getVars, onChange) {
+      const ta = el('textarea', { placeholder, maxlength: '1500' }); ta.value = value;
+      const bubble = el('div', { class: 'bubble' });
+      const refresh = () => bubble.replaceChildren(waRich(fillVars(ta.value.trim() || fallback(), getVars())));
+      const wrap = (l, r) => {
+        const s = ta.selectionStart, e = ta.selectionEnd, sel = ta.value.slice(s, e) || 'text';
+        ta.value = ta.value.slice(0, s) + l + sel + r + ta.value.slice(e);
+        ta.focus(); ta.selectionStart = s + l.length; ta.selectionEnd = s + l.length + sel.length;
+        ta.dispatchEvent(new Event('input'));
+      };
+      const fmt = (label, title, l, r, style) => { const b = el('button', { class: 'iconbtn', type: 'button', title, style: style || '' }, label); b.addEventListener('click', () => wrap(l, r)); return b; };
+      const chips = ['group_name', 'class_date', 'option', 'question'].map((v) => {
+        const c = el('button', { class: 'varchip', type: 'button', text: '{{' + v + '}}' });
+        c.addEventListener('click', () => { const s = ta.selectionStart; ta.value = ta.value.slice(0, s) + '{{' + v + '}}' + ta.value.slice(ta.selectionEnd); ta.focus(); ta.selectionStart = ta.selectionEnd = s + v.length + 4; ta.dispatchEvent(new Event('input')); });
+        return c;
+      });
+      ta.addEventListener('input', () => { onChange(ta.value); refresh(); });
+      refresh();
+      const node = el('div', { style: 'display:grid;gap:8px' },
+        el('div', { class: 'bar', style: 'gap:6px' }, fmt('B', 'Bold  *text*', '*', '*', 'font-weight:800'), fmt('I', 'Italic  _text_', '_', '_', 'font-style:italic'), fmt('S', 'Strikethrough  ~text~', '~', '~', 'text-decoration:line-through'), fmt('</>', 'Monospace', '```', '```', 'font-size:11px'), ...chips),
+        ta, bubble);
+      return { node, refresh };
+    }
+
+    function renderPeAbsent() {
+      const sel = $('peAbsent');
+      const names = polls.opts.map((o) => o.text.trim()).filter(Boolean);
+      if (!names.includes(polls.peAbsent)) polls.peAbsent = '';
+      sel.replaceChildren(el('option', { value: '', text: 'Nobody — don\'t mark absences' }), ...names.map((n) => el('option', { value: n, text: n })));
+      sel.value = polls.peAbsent;
+    }
+    $('peAbsent').addEventListener('change', () => { polls.peAbsent = $('peAbsent').value; });
+
+    function renderPeRules() {
+      renderPeAbsent();
+      const box = $('peRules');
+      const named = polls.opts.filter((o) => o.text.trim());
+      const selected = polls.chats.filter((c) => c.selected);
+      const sendTest = (btn, o, chat_id) => guarded(btn, async () => {
+        if (!(o.reply || '').trim() && !(o.groups && o.groups[chat_id])) throw new Error('Write the message first');
+        const phone = ($('peTestPhone').value || '').trim() || await pollTestPhone(); if (!phone) return;
+        const r = await pollApi('test_reply', { automation: peDraft(), option: o.text.trim(), chat_id, phone });
+        toast('Test message sent to ' + r.sent_to);
+      });
+      box.replaceChildren(...named.map((o) => {
+        o.groups = o.groups || {};
+        const def = messageEditor(o.reply || '', 'Message sent privately to students who vote for this answer (leave empty for no message)', () => 'Your message will appear here', () => peSampleVars(o), (v) => { o.reply = v; });
+        const testDefault = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Send test message' });
+        testDefault.addEventListener('click', () => sendTest(testDefault, o, selected[0] ? selected[0].chat_id : ''));
+        const groupCount = Object.values(o.groups).filter((t) => (t || '').trim()).length;
+        const groupsBox = el('details', { class: 'plain' }, el('summary', { text: 'Different message per group (' + groupCount + ' set)' }),
+          el('div', { class: 'stack' }, ...(selected.length ? selected.map((c) => {
+            const ed = messageEditor(o.groups[c.chat_id] || '', 'Empty = this group receives the default message', () => o.reply || 'Default message', () => peSampleVars(o), (v) => { o.groups[c.chat_id] = v; });
+            const t = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Send test message' });
+            t.addEventListener('click', () => sendTest(t, o, c.chat_id));
+            return el('div', { class: 'rulerow' }, el('div', { class: 'label-sm', text: c.label }), ed.node, el('div', { class: 'bar' }, t));
+          }) : [el('span', { class: 'hint', text: 'Select the WhatsApp groups above first.' })])));
+        const useDefault = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: 'Use default message' });
+        useDefault.addEventListener('click', () => { o.reply = DEFAULT_RESPONSE_MESSAGE; renderPeRules(); });
+        return el('div', { class: 'rulerow' }, el('div', { class: 'label-sm', text: 'If they vote: ' + o.text.trim() }), def.node, groupsBox, el('div', { class: 'bar' }, useDefault, testDefault));
+      }));
+    }
+
+    function setPeMode(mode) {
+      polls.peMode = mode;
+      document.querySelectorAll('#peModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.m === mode));
+      $('peModeHint').textContent = mode === 'live' ? 'Students receive the message as soon as they vote.' : 'Votes are verified and logged, but no message is sent.';
+    }
+
+    function peDraft() {
+      const pairs = polls.opts.filter((o) => o.text.trim());
+      const selectedIds = new Set(polls.chats.filter((c) => c.selected).map((c) => c.chat_id));
+      return {
+        id: polls.editing ? polls.editing.id : undefined,
+        name: $('peName').value.trim(),
+        chats: polls.chats.filter((c) => c.selected).map((c) => ({ chat_id: c.chat_id, label: c.label })),
+        question: $('peQuestion').value.trim(),
+        options: pairs.map((o) => o.text.trim()),
+        multiple_answers: $('peMulti').checked,
+        days_of_week: [...document.querySelectorAll('#peDays input:checked')].map((i) => Number(i.dataset.d)),
+        send_time: $('peTime').value,
+        timezone: $('peTz').value.trim(),
+        expires_on: $('peExpires').value || '',
+        replies_enabled: $('peReplies').checked,
+        response_mode: polls.peMode || 'preview',
+        response_max_recipients: Number($('peMaxRecipients').value) || 35,
+        response_excluded_numbers: $('peExcluded').value.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean),
+        response_allow_previous_days: $('peAllowPrev').checked,
+        response_absent_option: polls.peAbsent || '',
+        reply_rules: pairs.map((o) => ({
+          id: o.id, option: o.text.trim(), message: (o.reply || '').trim(), legacy_key: o.legacy === true,
+          groups: Object.fromEntries(Object.entries(o.groups || {}).filter(([cid, t]) => selectedIds.has(cid) && (t || '').trim()))
+        }))
+      };
+    }
+
+    function schedulePePreview() {
+      clearTimeout(polls.previewTimer);
+      polls.previewTimer = setTimeout(async () => {
+        const d = peDraft();
+        try {
+          const r = await pollApi('preview_schedule', { days_of_week: d.days_of_week, send_time: d.send_time, timezone: d.timezone, expires_on: d.expires_on });
+          $('peNext').replaceChildren(...(r.next_runs.length ? r.next_runs.map((iso) => el('li', { text: fmtZoned(iso, d.timezone) })) : [el('li', { text: 'Pick at least one day and a valid time zone.' })]));
+        } catch (_) { $('peNext').replaceChildren(el('li', { text: '—' })); }
+      }, 300);
+    }
+
+    function updatePeLabels() {
+      $('peMultiLabel').textContent = $('peMulti').checked ? 'Multiple answers allowed' : 'Single answer';
+      $('peRepliesLabel').textContent = $('peReplies').checked ? 'Private answers on' : 'Private answers off';
+      $('peAllowPrevLabel').textContent = $('peAllowPrev').checked ? 'Also answer votes on earlier days\' polls' : 'Only answer votes on today\'s poll';
+      const n = $('peQuestion').value.length; const c = $('peQCount'); c.textContent = n + ' / 255'; c.className = 'counter' + (n > 255 ? ' over' : '');
+    }
+
+    function openPollEditor(a) {
+      ensureTzList();
+      polls.editing = a || null;
+      const d = polls.data;
+      polls.chats = [];
+      polls.unlinked = d.unlinked_groups || [];
+      $('peChatInput').value = ''; $('peChatLabel').value = '';
+      (d.known_chats || []).forEach((c) => addPeChat(c.chat_id, c.label, false, { days: c.days, schedule: c.schedule }));
+      d.automations.forEach((x) => x.chats.forEach((c) => addPeChat(c.chat_id, c.label, false)));
+      if (a) a.chats.forEach((c) => addPeChat(c.chat_id, c.label, true));
+      renderPeGroups();
+
+      $('peEyebrow').textContent = a ? 'Edit automation' : 'New automation';
+      $('peTitle').textContent = a ? a.name : 'New automated poll';
+      $('peName').value = a ? a.name : '';
+      $('peQuestion').value = a ? a.question : 'Will you be attending today\'s class?';
+      const rules = new Map((a ? a.reply_rules : []).map((r) => [r.option, r]));
+      polls.opts = (a ? a.options : ['Yes, I will attend ✅', 'No, I will be absent ❌']).map((t, i) => {
+        const r = rules.get(t);
+        return { text: t, reply: r ? r.message : (!a && i === 0 ? DEFAULT_RESPONSE_MESSAGE : ''), groups: r && r.groups ? { ...r.groups } : {}, id: r ? r.id : undefined, legacy: !!(r && r.legacy_key) };
+      });
+      $('peMulti').checked = a ? !!a.multiple_answers : false;
+      $('peDays').replaceChildren(...DAYS.map((n, i) => {
+        const cb = el('input', { type: 'checkbox', 'data-d': i }); cb.checked = a ? a.days_of_week.includes(i) : false;
+        cb.addEventListener('change', schedulePePreview);
+        return el('label', { class: 'chipcheck' }, cb, n);
+      }));
+      $('peDaysHint').textContent = '';
+      $('peTime').value = a ? a.send_time : '12:00';
+      $('peTz').value = a ? a.timezone : 'America/Los_Angeles';
+      $('peExpires').value = a && a.expires_on ? a.expires_on : '';
+      $('peReplies').checked = a ? !!a.replies_enabled : false;
+      setPeMode(a ? a.response_mode : 'preview');
+      $('peMaxRecipients').value = a ? a.response_max_recipients : 35;
+      $('peExcluded').value = a ? (a.response_excluded_numbers || []).map((n) => '+' + n).join('\n') : '';
+      $('peAllowPrev').checked = a ? !!a.response_allow_previous_days : false;
+      polls.peAbsent = a && a.response_absent_option ? a.response_absent_option : '';
+      $('peAbsentBox').open = !!polls.peAbsent;
+      $('peRepliesBox').open = !!(a && a.replies_enabled);
+      $('peTestPhone').value = d.test_phone || '';
+      renderPeOptions(); updatePeLabels(); schedulePePreview();
+      $('pollEditor').classList.add('open');
+    }
+    const closePollEditor = () => $('pollEditor').classList.remove('open');
+
+    $('pollNewBtn').addEventListener('click', () => { if (polls.data) openPollEditor(null); else toast('Automated Polls is not available yet — see the notice above.'); });
+    $('pollRefreshBtn').addEventListener('click', () => guarded($('pollRefreshBtn'), loadPolls));
+    $('peCancel').addEventListener('click', closePollEditor);
+    $('peAddOpt').addEventListener('click', () => { if (polls.opts.length < 12) { polls.opts.push({ text: '', reply: '' }); renderPeOptions(); } });
+    $('peAddChat').addEventListener('click', () => {
+      const id = $('peChatInput').value.trim();
+      if (!/^[0-9]+(-[0-9]+)?@g\.us$/.test(id)) { toast('A group ID looks like 1203630000000000@g.us'); return; }
+      addPeChat(id, $('peChatLabel').value.trim(), true); $('peChatInput').value = ''; $('peChatLabel').value = ''; fillDiscovered(); renderPeGroups(); renderPeRules();
+    });
+    // "Load from WhatsApp": fills the Group ID box's pick-list with your WhatsApp groups (name + ID). Choosing one — or typing part of
+    // its name — puts the real group ID in the box and its name in the label box; "Add" then adds it as a group chip.
+    polls.discovered = [];
+    function fillDiscovered() {
+      const have = new Set(polls.chats.map((c) => c.chat_id));
+      $('peChatList').replaceChildren(...polls.discovered.filter((c) => !have.has(c.chat_id)).map((c) => el('option', { value: c.chat_id, label: c.label + ' — ' + c.chat_id })));
+    }
+    function resolveChatInput() {
+      const v = $('peChatInput').value.trim(); if (!v) return;
+      const byId = polls.discovered.find((c) => c.chat_id === v);
+      const byName = byId ? null : polls.discovered.filter((c) => c.label.toLowerCase() === v.toLowerCase());
+      const hit = byId || (byName && byName.length === 1 ? byName[0] : null);
+      if (!hit) return;
+      $('peChatInput').value = hit.chat_id;
+      if (!$('peChatLabel').value.trim()) $('peChatLabel').value = hit.label;
+    }
+    $('peChatInput').addEventListener('input', resolveChatInput);
+    $('peChatInput').addEventListener('change', resolveChatInput);
+    $('peDiscover').addEventListener('click', () => guarded($('peDiscover'), async () => {
+      const r = await pollApi('discover_groups');
+      polls.discovered = r.chats; fillDiscovered();
+      const input = $('peChatInput'); input.value = ''; input.focus();
+      try { if (input.showPicker) input.showPicker(); } catch (_) { /* the list still opens when you click the box */ }
+      toast(r.chats.length + ' WhatsApp group(s) found — pick one in the Group ID box (click the box or start typing its name).', 7000);
+    }));
+    ['peTime', 'peTz', 'peExpires'].forEach((id) => { $(id).addEventListener('input', schedulePePreview); $(id).addEventListener('change', schedulePePreview); });
+    $('peQuestion').addEventListener('input', updatePeLabels);
+    $('peMulti').addEventListener('change', updatePeLabels);
+    $('peReplies').addEventListener('change', updatePeLabels);
+    $('peAllowPrev').addEventListener('change', updatePeLabels);
+    $('peModeSeg').addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-m]'); if (!b || b.dataset.m === polls.peMode) return;
+      if (b.dataset.m === 'live' && !(await customConfirm('Switch to Live?', 'After you save, students who vote for an answer with a message will receive it privately as soon as they vote.'))) return;
+      setPeMode(b.dataset.m);
+    });
+    $('peTestBtn').addEventListener('click', () => guarded($('peTestBtn'), async () => {
+      const phone = ($('peTestPhone').value || '').trim() || await pollTestPhone(); if (!phone) return;
+      const r = await pollApi('test', { automation: peDraft(), phone });
+      toast('Test poll sent to ' + r.sent_to + ' (nothing was posted to the groups). Vote on it to receive the matching test response.', 9000); await loadPollHistory(true);
+    }));
+    $('peSave').addEventListener('click', () => guarded($('peSave'), async () => {
+      const r = await pollApi('save', { automation: peDraft() });
+      closePollEditor();
+      toast(polls.editing ? 'Automation saved' : 'Automation created — it is disabled until you enable it');
+      await loadPolls();
+      return r;
+    }));
+
+    // ── automated responses (how poll votes were processed) ──
+    polls.resp = { offset: 0, filter: '', auto: '' };
+    const OUTCOME_LABELS = { processed: ['Processed', 'ok'], validation_failed: ['Poll check failed', 'bad'], limit_exceeded: ['Limit exceeded', 'bad'], no_recipients: ['No group members', 'warn'], error: ['Error', 'bad'] };
+
+    async function loadResponses(reset) {
+      if (reset) polls.resp.offset = 0;
+      const [stats, h] = await Promise.all([
+        reset ? pollApi('response_stats') : Promise.resolve(null),
+        pollApi('response_history', { limit: 30, offset: polls.resp.offset, filter: polls.resp.filter, automation_id: polls.resp.auto })
+      ]);
+      if (stats) {
+        const tile = (label, value, sub, cls) => el('div', { class: 'stat' }, el('div', { class: 'label', text: label }), el('div', { class: 'value', text: String(value), style: cls || '' }), el('div', { class: 'sub', text: sub }));
+        $('respStats').replaceChildren(
+          tile('Eligible recipients', stats.eligible, stats.events + ' vote update(s) processed'),
+          tile('Messages queued', stats.queued, (stats.absences_marked || 0) + ' marked absent in Calendar'),
+          tile('Duplicates skipped', stats.duplicates_skipped, 'already messaged'),
+          tile('Need review', stats.requires_review, stats.problems + ' check problem(s)', stats.requires_review ? 'color:var(--crimson-soft)' : ''));
+      }
+      const body = $('respRows');
+      if (reset) body.replaceChildren();
+      if (reset && !h.rows.length) body.replaceChildren(el('tr', {}, el('td', { colspan: '10', class: 'empty', text: 'No votes processed yet.' })));
+      h.rows.forEach((row) => {
+        const out = OUTCOME_LABELS[row.outcome] || [row.outcome, ''];
+        const view = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Details' }); view.addEventListener('click', () => showResponseDetail(row));
+        body.append(el('tr', {}, el('td', { text: fmtStamp(row.created_at) }),
+          el('td', {}, el('div', { class: 'name', text: row.automation_name }), el('div', { class: 'meta', text: row.chat_label || row.chat_id })),
+          el('td', {}, row.action === 'absence' ? pollTag('Absent', 'warn') : null, row.action === 'absence' ? ' ' : null, row.option_name || '—'),
+          el('td', {}, pollTag(row.mode === 'live' ? 'Live' : 'Preview', row.mode === 'live' ? 'ok' : 'warn')),
+          el('td', {}, pollTag(out[0], out[1]), row.reason ? el('div', { class: 'meta', text: row.reason.slice(0, 80) }) : null),
+          el('td', { class: 'num', text: row.eligible }), el('td', { class: 'num', text: row.queued }), el('td', { class: 'num', text: row.duplicates_skipped }),
+          el('td', { class: 'num' }, row.requires_review ? pollTag(String(row.requires_review), 'bad') : '0'), el('td', { class: 'num' }, view)));
+      });
+      polls.resp.offset += h.rows.length;
+      $('respCount').textContent = polls.resp.offset + ' of ' + h.total + ' shown';
+      $('respMore').style.display = polls.resp.offset < h.total ? '' : 'none';
+    }
+    function showResponseDetail(row) {
+      $('pdTitle').textContent = row.automation_name + ' · ' + (row.option_name || 'vote');
+      const block = (label, value) => value == null || value === '' ? null : el('div', { class: 'field' }, el('label', { text: label }), el('pre', { class: 'json', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }));
+      const lines = (row.recipients || []).map((r) => '••••' + r.last4 + '  ' + r.status + (r.message_id ? '  ' + r.message_id : '') + (r.error ? '  — ' + r.error : '')).join('\n');
+      $('pdBody').replaceChildren(...[
+        block('When', new Date(row.created_at).toLocaleString()),
+        block('Poll', (row.chat_label || row.chat_id) + (row.class_date ? ' · class date ' + row.class_date : '')),
+        block('Result', (OUTCOME_LABELS[row.outcome] || [row.outcome])[0] + ' · ' + (row.mode === 'live' ? 'Live' : 'Preview') + (row.reason ? '\n' + row.reason : '')),
+        block('Counts', 'Eligible ' + row.eligible + ' · Queued ' + row.queued + ' · Duplicates skipped ' + row.duplicates_skipped + ' · Needs review ' + row.requires_review),
+        block('Recipients (masked) — status and Green API message id', lines)].filter(Boolean));
+      $('pollDetail').classList.add('open');
+    }
+    $('respFilter').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-f]'); if (!b) return;
+      document.querySelectorAll('#respFilter button').forEach((x) => x.classList.remove('active')); b.classList.add('active');
+      polls.resp.filter = b.dataset.f; guarded(null, () => loadResponses(true));
+    });
+    $('respAuto').addEventListener('change', () => { polls.resp.auto = $('respAuto').value; guarded(null, () => loadResponses(true)); });
+    $('respMore').addEventListener('click', () => guarded($('respMore'), () => loadResponses(false)));
+    $('respRefreshBtn').addEventListener('click', () => guarded($('respRefreshBtn'), async () => {
+      const r = await pollApi('refresh_response_delivery'); toast(r.updated + ' message status(es) updated'); await loadResponses(true);
+    }));
+
+    // ── history ──
+    function pollTypeLabel(r) { return POLL_TYPES[r.trigger_type] || r.trigger_type; }
+    async function loadPollHistory(reset) {
+      if (reset) polls.histOffset = 0;
+      const r = await pollApi('history', { limit: 30, offset: polls.histOffset, status: polls.histStatus, kind: polls.histKind, automation_id: polls.histAuto });
+      const body = $('pollHist');
+      if (reset) body.replaceChildren();
+      if (reset && !r.rows.length) body.replaceChildren(el('tr', {}, el('td', { colspan: '7', class: 'empty', text: 'No executions yet.' })));
+      r.rows.forEach((row) => {
+        const st = row.status === 'sent' ? ['Delivered', 'ok'] : row.status === 'failed' ? ['Failed', 'bad'] : row.status === 'pending' ? ['Sending…', 'warn'] : ['Skipped', ''];
+        const view = el('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Details' }); view.addEventListener('click', () => showPollDetail(row));
+        body.append(el('tr', {}, el('td', { text: fmtStamp(row.created_at) }),
+          el('td', {}, el('div', { class: 'name', text: row.automation_name })),
+          el('td', {}, pollTag(pollTypeLabel(row), row.kind === 'reply' ? 'warn' : '')),
+          el('td', { text: row.kind === 'reply' ? (row.chat_id + ' · ' + (row.chat_label || '')) : (row.chat_label || row.chat_id) }),
+          el('td', {}, pollTag(st[0], st[1]), row.error ? el('div', { class: 'meta', text: row.error.slice(0, 90) }) : null),
+          el('td', { text: row.http_status || '—' }), el('td', { class: 'num' }, view)));
+      });
+      polls.histOffset += r.rows.length;
+      $('pollHistCount').textContent = polls.histOffset + ' of ' + r.total + ' shown';
+      $('pollMoreHist').style.display = polls.histOffset < r.total ? '' : 'none';
+    }
+    function showPollDetail(row) {
+      $('pdTitle').textContent = row.automation_name + ' · ' + pollTypeLabel(row);
+      const block = (label, value) => value == null || value === '' ? null : el('div', { class: 'field' }, el('label', { text: label }), el('pre', { class: 'json', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }));
+      $('pdBody').replaceChildren(...[
+        block('When', new Date(row.created_at).toLocaleString() + (row.scheduled_for ? '  (scheduled for ' + new Date(row.scheduled_for).toLocaleString() + ')' : '')),
+        block('Status', row.status + (row.http_status ? ' · HTTP ' + row.http_status : '') + (row.attempts && row.attempts < 90 ? ' · attempt ' + row.attempts : '')),
+        block('Recipient', row.chat_id + (row.chat_label ? ' · ' + row.chat_label : '')),
+        block('Green API message id', row.provider_message_id),
+        block('Request', row.payload), block('Green API response', row.response), block('Error', row.error)].filter(Boolean));
+      $('pollDetail').classList.add('open');
+    }
+    $('pdClose').addEventListener('click', () => $('pollDetail').classList.remove('open'));
+    $('pollHistTabs').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-f]'); if (!b) return;
+      document.querySelectorAll('#pollHistTabs button').forEach((x) => x.classList.remove('active')); b.classList.add('active');
+      polls.histStatus = b.dataset.f; guarded(null, () => loadPollHistory(true));
+    });
+    $('pollHistKind').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-k]'); if (!b) return;
+      document.querySelectorAll('#pollHistKind button').forEach((x) => x.classList.remove('active')); b.classList.add('active');
+      polls.histKind = b.dataset.k; guarded(null, () => loadPollHistory(true));
+    });
+    $('pollHistAuto').addEventListener('change', () => { polls.histAuto = $('pollHistAuto').value; guarded(null, () => loadPollHistory(true)); });
+    $('pollMoreHist').addEventListener('click', () => guarded($('pollMoreHist'), () => loadPollHistory(false)));
+
     async function init() {
       try { const t = sessionStorage.getItem('arnoma:wa:tab'); if (t && $('view-' + t)) showView(t); } catch (_) { /* storage unavailable */ }
       try {
         const session = await ArnomaAuth.ensureSession(supabaseClient);
         $('authChip').textContent = session.user.email || 'Signed in'; $('authChip').className = 'pill ok';
+        loadPolls(); // independent of the payment-reminder data below
         await loadAll();
       } catch (e) {
         if (e && e.message === 'AUTH_REQUIRED') return;

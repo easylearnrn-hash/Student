@@ -484,3 +484,36 @@ export function statusBlock(ix: Index, student: any, todayISO: string): string |
   if (isFreeStudent(student)) return 'free';
   return null;
 }
+
+// ── data loading (same tables and filters the WhatsApp payment reminders use) ────────────────
+
+async function fetchAllRows(make: () => any): Promise<any[]> {
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await make().range(from, from + 999);
+    if (error) throw new Error(`data load failed: ${error.message}`);
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) return rows;
+  }
+}
+
+/** Loads everything the Calendar's red dots (unpaid classes) are computed from. */
+export async function loadCalendarDataset(sb: any): Promise<Dataset> {
+  const one = async (q: any) => {
+    const { data, error } = await q;
+    if (error) throw new Error(`data load failed: ${error.message}`);
+    return data || [];
+  };
+  const [students, visibility, groups, payments, paymentRecords, manualEnrollments, absences, skipped, credits] = await Promise.all([
+    fetchAllRows(() => sb.from('students').select('*').order('id')),
+    fetchAllRows(() => sb.from('student_visibility_history').select('id, student_id, visible, effective_date').order('effective_date').order('id')),
+    one(sb.from('groups').select('*').eq('active', true).order('group_name')),
+    fetchAllRows(() => sb.from('payments').select('*').order('id', { ascending: false })),
+    fetchAllRows(() => sb.from('payment_records').select('*').in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
+    one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('payment_method', 'manual_enrollment')),
+    fetchAllRows(() => sb.from('student_absences').select('*').order('id')),
+    fetchAllRows(() => sb.from('skipped_classes').select('*').order('id')),
+    fetchAllRows(() => sb.from('credit_payments').select('*').order('id')),
+  ]);
+  return { students, groups, visibility, payments, paymentRecords, manualEnrollments, absences, skipped, credits, loadedAt: Date.now() };
+}
