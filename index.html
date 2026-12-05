@@ -1278,7 +1278,22 @@
         // Set storage persistence based on Remember Me checkbox
         const rememberMe = rememberMeCheckbox.checked;
 
-        const { data, error } = await supabase.auth.signInWithPassword({
+        // If an admin is signed in in other tabs of this browser, this student login stays in THIS tab only.
+        // Otherwise it would replace the admin login that every other tab shares.
+        const keepTabOnly = localStorage.getItem('arnoma:is_admin') === 'true';
+        const loginClient = keepTabOnly
+          ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+              auth: {
+                storage: window.sessionStorage,
+                storageKey: 'sb-zlvnxvrzotamhpezqedr-tab-auth-token',
+                autoRefreshToken: true,
+                persistSession: true,
+                detectSessionInUrl: false
+              }
+            })
+          : supabase;
+
+        const { data, error } = await loginClient.auth.signInWithPassword({
           email: email,
           password: password,
         });
@@ -1289,17 +1304,20 @@
         }
 
         if (data?.user) {
-          // Store remember me preference
-          if (rememberMe) {
-            localStorage.setItem('arnoma:remember-me', 'true');
-            localStorage.setItem('arnoma:session-expiry', Date.now() + (30 * 24 * 60 * 60 * 1000)); // 30 days
-          } else {
-            localStorage.removeItem('arnoma:remember-me');
-            localStorage.removeItem('arnoma:session-expiry');
+          // Store remember me preference (shared settings: left alone when this login is tab-only)
+          if (!keepTabOnly) {
+            if (rememberMe) {
+              localStorage.setItem('arnoma:remember-me', 'true');
+              localStorage.setItem('arnoma:session-expiry', Date.now() + (30 * 24 * 60 * 60 * 1000)); // 30 days
+            } else {
+              localStorage.removeItem('arnoma:remember-me');
+              localStorage.removeItem('arnoma:session-expiry');
+            }
           }
 
           // Immediately save session to arnoma cache so remember-me restore works on next visit
-          if (data.session && window.ArnomaAuth?.saveSessionSnapshot) {
+          // (the shared cache belongs to the admin login, so a tab-only login never writes it)
+          if (!keepTabOnly && data.session && window.ArnomaAuth?.saveSessionSnapshot) {
             window.ArnomaAuth.saveSessionSnapshot(data.session);
           }
 
@@ -1307,7 +1325,7 @@
           let studentData = null;
           let roleError = null;
 
-          ({ data: studentData, error: roleError } = await supabase
+          ({ data: studentData, error: roleError } = await loginClient
             .from('students')
             .select('role, name')
             .eq('auth_user_id', data.user.id)
@@ -1315,18 +1333,18 @@
 
           if (roleError || !studentData) {
             console.warn('⚠️ Student lookup failed, attempting auto-link fallback...', roleError);
-            studentData = await autoLinkStudentAccount(data.user);
+            studentData = await autoLinkStudentAccount(data.user, loginClient);
           }
 
           if (!studentData) {
             console.error('❌ Account not found in students table');
-            await supabase.auth.signOut();
+            await loginClient.auth.signOut();
             throw new Error('Account not found. Please contact administrator.');
           }
 
           if (studentData.role === 'admin') {
             console.error('❌ This is an admin account');
-            await supabase.auth.signOut();
+            await loginClient.auth.signOut();
             throw new Error('This is an admin account. Please use Admin Login tab.');
           }
 
@@ -1338,10 +1356,17 @@
           sessionStorage.removeItem('student_login_name');
           sessionStorage.removeItem('is_admin_viewing');
           sessionStorage.removeItem('admin_session_backup');
-          localStorage.removeItem('student_login_id');
-          localStorage.removeItem('student_login_name');
-          localStorage.removeItem('is_admin_viewing');
-          localStorage.removeItem('admin_session_backup');
+          // The shared copies may belong to an admin in another tab, so a tab-only login leaves them alone
+          if (!keepTabOnly) {
+            localStorage.removeItem('student_login_id');
+            localStorage.removeItem('student_login_name');
+            localStorage.removeItem('is_admin_viewing');
+            localStorage.removeItem('admin_session_backup');
+          }
+
+          // Every page this tab opens from now on finds the login in this tab
+          if (keepTabOnly) sessionStorage.setItem('arnoma:tab-session', '1');
+          else sessionStorage.removeItem('arnoma:tab-session');
 
           // Redirect to Student Portal
           setTimeout(() => {
@@ -1351,7 +1376,7 @@
               window.location.href = postLoginRedirect;
               return;
             }
-            localStorage.removeItem('arnoma:is_admin');
+            if (!keepTabOnly) localStorage.removeItem('arnoma:is_admin');
             window.location.href = 'student-portal.html';
           }, 800);
         }
@@ -2056,7 +2081,7 @@
           window.location.href = 'student-portal.html';
         }, 800);
       }      // Helper to link a Supabase auth user to an existing student row via RPC
-      async function autoLinkStudentAccount(user) {
+      async function autoLinkStudentAccount(user, client = supabase) {
         if (!user?.id || !user?.email) {
           console.warn('[AutoLink] Missing user data; skipping auto-link.');
           return null;
@@ -2066,7 +2091,7 @@
           const email = user.email.toLowerCase();
           
           // Use RPC to safely look up student (bypasses RLS)
-          const { data: studentLookup, error: lookupError } = await supabase
+          const { data: studentLookup, error: lookupError } = await client
             .rpc('verify_student_registration_email', { p_email: email });
 
           if (lookupError) {
@@ -2094,7 +2119,7 @@
           }
 
           // Link auth account via RPC (bypasses RLS safely)
-          const { data: linkResult, error: linkError } = await supabase.rpc(
+          const { data: linkResult, error: linkError } = await client.rpc(
             'link_student_auth_account',
             {
               p_student_id: studentRecord.id,

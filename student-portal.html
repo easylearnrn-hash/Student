@@ -5951,8 +5951,15 @@
   const SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38';
     
+  // A tab that holds its own student login (impersonation, or a student signing in while an admin is signed in elsewhere)
+  // keeps that session in this tab only, so it never replaces the admin login the other tabs share.
+  const ARNOMA_TAB_AUTH_KEY = 'sb-zlvnxvrzotamhpezqedr-tab-auth-token';
+  const arnomaTabAuth = sessionStorage.getItem('arnoma:tab-session') === '1'
+    ? { storage: window.sessionStorage, storageKey: ARNOMA_TAB_AUTH_KEY }
+    : {};
+
   // Initialize Supabase once and reuse globally to avoid duplicate GoTrue clients
-  const supabaseClient = window.supabaseClient ?? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  const supabaseClient = window.supabaseClient ?? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: arnomaTabAuth });
   window.supabaseClient = supabaseClient;
     
     // ==========================================================================
@@ -6115,6 +6122,13 @@
 
           if (otpError || !otpData?.session) {
             console.error('❌ verifyOtp for student failed:', otpError);
+            // A tab-only session has no admin session to fall back on: drop the flag and reload the normal way
+            if (sessionStorage.getItem('arnoma:tab-session') === '1') {
+              sessionStorage.removeItem('arnoma:tab-session');
+              sessionStorage.removeItem(ARNOMA_TAB_AUTH_KEY);
+              window.location.reload();
+              return null;
+            }
             // Fall through to admin-session path
           } else {
             console.log('✅ Impersonation: student session active', otpData.session.user.email);
@@ -10670,6 +10684,17 @@
         localStorage.removeItem('student_login_name');
         localStorage.removeItem('is_admin_viewing');
 
+        // The student session lives in this tab only, so the admin login is untouched: just drop the tab's session.
+        if (sessionStorage.getItem('arnoma:tab-session') === '1') {
+          try { await supabaseClient.auth.signOut({ scope: 'local' }); } catch (_) {}
+          sessionStorage.removeItem('arnoma:tab-session');
+          sessionStorage.removeItem(ARNOMA_TAB_AUTH_KEY);
+          sessionStorage.removeItem('admin_session_backup');
+          localStorage.removeItem('admin_session_backup');
+          window.location.href = 'Student-Portal-Admin.html?select_student=true';
+          return;
+        }
+
         // If we signed in via magic link we are currently holding the student's real JWT.
         // Sign out first so we can restore the admin session cleanly.
         try { await supabaseClient.auth.signOut(); } catch (_) {}
@@ -10708,6 +10733,9 @@
         }
         
         await supabaseClient.auth.signOut();
+        // A tab-only login ends with the tab; the login page must not mistake it for the admin login of the other tabs
+        sessionStorage.removeItem('arnoma:tab-session');
+        sessionStorage.removeItem(ARNOMA_TAB_AUTH_KEY);
         try { localStorage.removeItem(NOTE_ACCESS_STORAGE_KEY); } catch (_) {}
         noteAccessForTests = null;
         currentStudent = null;
@@ -16703,8 +16731,12 @@
      */
     function exitImpersonation() {
       // Restore admin session before redirecting, then clear keys
-      const adminBackup = sessionStorage.getItem('admin_session_backup') || localStorage.getItem('admin_session_backup');
+      const tabOnly = sessionStorage.getItem('arnoma:tab-session') === '1';
+      const adminBackup = tabOnly ? null : (sessionStorage.getItem('admin_session_backup') || localStorage.getItem('admin_session_backup'));
       const doRedirect = () => {
+        // The student session lived in this tab only: the admin login shared by the other tabs was never touched
+        sessionStorage.removeItem('arnoma:tab-session');
+        sessionStorage.removeItem(ARNOMA_TAB_AUTH_KEY);
         sessionStorage.removeItem('student_login_id');
         sessionStorage.removeItem('student_login_name');
         sessionStorage.removeItem('is_admin_viewing');
@@ -16735,6 +16767,8 @@
           doRedirect();
         }
       } else {
+        // Tab-only session: drop it locally (never a global sign-out, which would also end the real student's own sessions)
+        if (tabOnly) { try { supabaseClient.auth.signOut({ scope: 'local' }).catch(() => {}); } catch (_) {} }
         doRedirect();
       }
     }
