@@ -51,7 +51,7 @@
       -webkit-font-smoothing: antialiased;
     }
     body::before, body::after {
-      content: ''; position: fixed; border-radius: 50%; pointer-events: none; z-index: 0; filter: blur(100px);
+      content: ''; position: fixed; border-radius: 50%; pointer-events: none; z-index: 0;
     }
     body::before { width: 800px; height: 800px; top: -300px; right: -200px; background: radial-gradient(circle, rgba(196,164,95,0.06) 0%, transparent 70%); }
     body::after { width: 900px; height: 900px; bottom: -250px; left: -250px; background: radial-gradient(circle, rgba(196,164,95,0.04) 0%, transparent 70%); }
@@ -290,7 +290,7 @@
       <button class="tab" data-view="recipients">Recipients <span class="count" id="recipCount">0</span></button>
       <button class="tab" data-view="schedule">Schedule</button>
       <button class="tab" data-view="message">Message</button>
-      <button class="tab" data-view="polls">Automated Polls <span class="count" id="pollCount">0</span></button>
+      <button class="tab" data-view="polls">Automated Polls <span class="count" id="pollCount" style="display:none">0</span></button>
       <button class="tab" data-view="history">History <span class="count bad" id="failCount" style="display:none">0</span></button>
     </nav>
 
@@ -1139,16 +1139,21 @@
     const fmtStamp = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
     const pollTag = (text, cls) => el('span', { class: 'tag' + (cls ? ' ' + cls : ''), text });
 
-    async function loadPolls() {
+    // Loads the automations, the poll history and the response history IN PARALLEL (one round trip each, not one after another).
+    // After a single action only the automations are reloaded ({ full: false }); the histories are refreshed when they can have changed.
+    async function loadPolls(opts) {
+      const full = !opts || opts.full !== false;
+      polls.loadStarted = true;
+      const safe = (fn, rowsId, what) => fn().catch((e) => {
+        $(rowsId).replaceChildren(el('tr', {}, el('td', { colspan: '10', class: 'empty', text: what + ' could not load: ' + e.message })));
+      });
       try {
-        polls.data = await pollApi('get_state');
+        const jobs = [pollApi('get_state')];
+        if (full) jobs.push(safe(() => loadPollHistory(true), 'pollHist', 'The poll history'), safe(() => loadResponses(true), 'respRows', 'Automated responses'));
+        polls.data = (await Promise.all(jobs))[0];
         $('pollSetupBanner').style.display = polls.data.configured ? 'none' : '';
         if (!polls.data.configured) $('pollSetupBanner').textContent = 'Green API credentials are not configured on the server (GREEN_API_URL / GREEN_API_INSTANCE_ID / GREEN_API_TOKEN). Polls cannot be sent until they are set.';
         renderPolls();
-        await loadPollHistory(true);
-        try { await loadResponses(true); } catch (e) {
-          $('respRows').replaceChildren(el('tr', {}, el('td', { colspan: '10', class: 'empty', text: 'Automated responses could not load: ' + e.message })));
-        }
       } catch (e) {
         const b = $('pollSetupBanner'); b.style.display = '';
         b.textContent = (e.status === 404 || /failed to fetch/i.test(e.message)
@@ -1167,7 +1172,7 @@
 
     function renderPolls() {
       const d = polls.data; if (!d) return;
-      $('pollCount').textContent = d.automations.length;
+      $('pollCount').textContent = d.automations.length; $('pollCount').style.display = '';
 
       const chip = $('pollSchedulerChip');
       const tick = d.scheduler && d.scheduler.last_tick_at ? Date.now() - Date.parse(d.scheduler.last_tick_at) : null;
@@ -1238,7 +1243,7 @@
         act('Send now', 'btn-gold', () => pollSendNow(a)),
         act('Test', 'btn-ghost', () => pollTestSaved(a)),
         act('Edit', 'btn-ghost', async () => openPollEditor(a)),
-        act('Duplicate', 'btn-ghost', async () => { await pollApi('duplicate', { id: a.id }); toast('Duplicated — the copy is disabled until you enable it'); await loadPolls(); }),
+        act('Duplicate', 'btn-ghost', async () => { await pollApi('duplicate', { id: a.id }); toast('Duplicated — the copy is disabled until you enable it'); await loadPolls({ full: false }); }),
         a.status === 'active' ? act('Pause', 'btn-quiet', () => pollSetStatus(a.id, 'paused')) : null,
         a.status === 'paused' ? act('Resume', 'btn-quiet', () => pollSetStatus(a.id, 'active')) : null,
         a.reply_rules.length ? act(a.replies_enabled ? 'Answers off' : 'Answers on', 'btn-quiet', () => pollSetResponses(a, { enabled: !a.replies_enabled })) : null,
@@ -1249,14 +1254,16 @@
 
       const tabBar = el('div', { class: 'seg', style: 'justify-self:start' });
       const overview = el('div', { style: 'display:grid;gap:14px' }, legacy, poll, meta, nextBox, bar);
-      const response = pollResponsePanel(a);
+      const response = el('div', { style: 'display:none' }); // the editor for the response message is built the first time its tab is opened
+      let panelBuilt = false;
       const tabBtns = [['overview', 'Poll'], ['response', 'Response message' + (a.replies_enabled ? (a.response_mode === 'live' ? ' · Live' : ' · Preview') : '')]].map(([key, label]) => {
         const b = el('button', { type: 'button', text: label }); b.addEventListener('click', () => showTab(key)); b.dataset.tab = key; return b;
       });
       const showTab = (key) => {
         polls.cardTab[a.id] = key;
         overview.style.display = key === 'overview' ? 'grid' : 'none';
-        response.style.display = key === 'response' ? 'grid' : 'none';
+        if (key === 'response' && !panelBuilt) { panelBuilt = true; response.append(pollResponsePanel(a)); }
+        response.style.display = key === 'response' ? 'block' : 'none';
         tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
       };
       tabBar.append(...tabBtns);
@@ -1346,7 +1353,7 @@
       save.addEventListener('click', () => guarded(save, async () => {
         await pollApi('save', { automation: draft() });
         toast('Response messages saved — new votes use them immediately');
-        await loadPolls();
+        await loadPolls({ full: false });
       }));
       const summary = a.reply_rules.length
         ? 'Limit ' + a.response_max_recipients + ' · ' + a.response_excluded_numbers.length + ' excluded number(s) · ' + (a.response_allow_previous_days ? 'earlier days answered' : 'today\'s poll only') + ' — change these under Edit.'
@@ -1372,7 +1379,7 @@
           if (ok) return pollSetStatus(id, status, true);
         } else { toast('⚠️ ' + e.message, 7000); }
       }
-      await loadPolls();
+      await loadPolls({ full: false });
     }
 
     async function pollSetResponses(a, patch) {
@@ -1380,7 +1387,7 @@
       if (patch.enabled === true && a.response_mode === 'live' && !(await customConfirm('Turn private answers on?', 'This automation is in Live mode: students will start receiving the answer messages right away.'))) return;
       await pollApi('set_responses', { id: a.id, ...patch });
       toast(patch.mode ? 'Responses are now in ' + (patch.mode === 'live' ? 'Live' : 'Preview') + ' mode' : patch.enabled ? 'Private answers are on' : 'Private answers are off');
-      await loadPolls();
+      await loadPolls({ full: false });
     }
 
     async function pollSendNow(a) {
@@ -1406,7 +1413,7 @@
 
     async function pollDelete(a) {
       if (!(await customConfirm('Delete “' + a.name + '”?', 'The automation stops permanently. Its execution history is kept.', true))) return;
-      await pollApi('delete', { id: a.id }); toast('Deleted'); await loadPolls();
+      await pollApi('delete', { id: a.id }); toast('Deleted'); await loadPolls({ full: false });
     }
 
     // ── editor ──
@@ -1690,7 +1697,7 @@
       const r = await pollApi('save', { automation: peDraft() });
       closePollEditor();
       toast(polls.editing ? 'Automation saved' : 'Automation created — it is disabled until you enable it');
-      await loadPolls();
+      await loadPolls({ full: false });
       return r;
     }));
 
@@ -1800,12 +1807,16 @@
     $('pollHistAuto').addEventListener('change', () => { polls.histAuto = $('pollHistAuto').value; guarded(null, () => loadPollHistory(true)); });
     $('pollMoreHist').addEventListener('click', () => guarded($('pollMoreHist'), () => loadPollHistory(false)));
 
+    // The Automated Polls data is fetched only when its tab is opened, so it never competes with the payment data on page load.
+    function ensurePollsLoaded() { if (!polls.loadStarted) loadPolls(); }
+    $('tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b && b.dataset.view === 'polls') ensurePollsLoaded(); });
+
     async function init() {
       try { const t = sessionStorage.getItem('arnoma:wa:tab'); if (t && $('view-' + t)) showView(t); } catch (_) { /* storage unavailable */ }
       try {
         const session = await ArnomaAuth.ensureSession(supabaseClient);
         $('authChip').textContent = session.user.email || 'Signed in'; $('authChip').className = 'pill ok';
-        loadPolls(); // independent of the payment-reminder data below
+        if (document.querySelector('.tab.active')?.dataset.view === 'polls') ensurePollsLoaded(); // otherwise loaded the first time the tab is opened
         await loadAll();
       } catch (e) {
         if (e && e.message === 'AUTH_REQUIRED') return;

@@ -990,6 +990,15 @@ const MAX_ABSENCE_VOTERS = 500;
  * group membership and the recipient limit. Here: phone → student (active, in the group that owns this chat, unique match),
  * then the ledger decides whether this student/day may still be touched.
  */
+/** The Calendar data (students, payments, absences …) is large; a burst of votes shares one copy for a few seconds. */
+let calendarCache: { at: number; today: string; ix: ReturnType<typeof buildIndex> } | null = null;
+async function calendarIndex(today: string) {
+  if (calendarCache && calendarCache.today === today && Date.now() - calendarCache.at < 15_000) return calendarCache.ix;
+  const ix = buildIndex(await loadCalendarDataset(sb), today);
+  calendarCache = { at: Date.now(), today, ix };
+  return ix;
+}
+
 async function processAbsences(a: Automation, chatId: string, classDate: string, absentIn: string[], presentIn: string[]) {
   const asDigits = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => String(x ?? '').replace(/\D/g, '')).filter((d) => d.length >= 8 && d.length <= 15);
   const absent = [...new Set(asDigits(absentIn))].slice(0, MAX_ABSENCE_VOTERS);
@@ -1001,7 +1010,7 @@ async function processAbsences(a: Automation, chatId: string, classDate: string,
   // Only students with a RED DOT in Calendar-NEW for this class (an unpaid class that day) may be marked absent. The red dots
   // are computed by the same rules the Calendar uses (shared/unpaid.ts); a student without one is ignored.
   const today = localDateISO(a.timezone, new Date());
-  const ix = groupName && (absent.length || present.length) ? buildIndex(await loadCalendarDataset(sb), today) : null;
+  const ix = groupName && (absent.length || present.length) ? await calendarIndex(today) : null;
   const byPhone = new Map<string, any[]>();
   if (ix && groupName) {
     for (const s of ix.ds.students) {
