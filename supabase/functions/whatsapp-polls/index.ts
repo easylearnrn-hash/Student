@@ -853,6 +853,17 @@ async function handlePollWebhook(event: any): Promise<Response> {
       const queued = outcomes.filter((o) => o.status === 'queued').length;
       const review = outcomes.filter((o) => o.status === 'review').length;
       totals.messagesQueued += queued; totals.duplicatesSkipped += duplicatesSkipped; totals.requiresReview += review;
+      // One row per student in the poll execution history ("Replies"): masked number, answer, group, Green API message id and status.
+      if (outcomes.length) {
+        const { error: runErr } = await sb.from(RUNS).insert(outcomes.map((o) => ({
+          automation_id: automation.id, automation_name: automation.name, kind: 'reply', trigger_type: 'reply',
+          chat_id: maskPhone(o.student.replace('@c.us', '')), chat_label: `${rule.option} · ${groupLabel}`, scheduled_for: null,
+          status: o.status === 'queued' ? 'sent' : 'failed', attempts: 1, http_status: o.status === 'queued' ? 200 : null,
+          provider_message_id: o.messageId, payload: { option: rule.option, group: groupLabel, class_date: classDate },
+          error: o.status === 'review' ? 'Green API did not accept the message' : null,
+        })));
+        if (runErr) console.error('reply history not stored:', scrub(runErr.message));
+      }
       await ev({
         ...base, outcome: 'processed', eligible: recipients.length, queued, duplicates_skipped: duplicatesSkipped, requires_review: review,
         recipients: outcomes.map((o) => ({ last4: o.student.replace('@c.us', '').slice(-4), status: o.status, message_id: o.messageId, error: o.status === 'review' ? 'Green API did not accept the message' : undefined })),
