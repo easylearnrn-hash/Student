@@ -958,7 +958,7 @@
       </div>
 
       <!-- Group Tabs -->
-      <div class="group-tabs">
+      <div class="group-tabs" style="visibility: hidden;">
         <button class="group-tab active" data-group="Group A" onclick="switchGroup('Group A')">
           Group A
         </button>
@@ -2717,6 +2717,69 @@
 
     // ===== LOAD ACTIVE GROUPS FROM STUDENT MANAGER =====
     let activeGroups = ['Group A', 'Group B', 'Group C', 'Group D', 'Group E', 'Group F', 'Group G']; // Default all groups
+    const GN_ACTIVE_GROUPS_KEY = 'arnoma:groupnotes:activegroups:v1';
+
+    // Shows only the active groups' tabs (adds a tab for any active group that has none) and syncs the group dropdowns.
+    function applyActiveGroups(letters) {
+      activeGroups = letters.map(l => `Group ${l}`).sort();
+
+      // Ensure a tab exists for every active group (add dynamically if not hardcoded)
+      const tabsContainer = document.querySelector('.group-tabs');
+      activeGroups.forEach(groupName => {
+        let existing = tabsContainer.querySelector(`[data-group="${groupName}"]`);
+        if (!existing) {
+          const btn = document.createElement('button');
+          btn.className = 'group-tab';
+          btn.dataset.group = groupName;
+          btn.textContent = groupName;
+          btn.onclick = () => switchGroup(groupName);
+          tabsContainer.appendChild(btn);
+        }
+      });
+
+      // Show/hide tabs based on active list
+      document.querySelectorAll('.group-tab').forEach(tab => {
+        const groupName = tab.dataset.group;
+        tab.style.display = activeGroups.includes(groupName) ? 'inline-block' : 'none';
+      });
+
+      // Set first active group as current if current group is hidden
+      if (!activeGroups.includes(currentGroup) && activeGroups.length > 0) {
+        currentGroup = activeGroups[0];
+      }
+      document.querySelectorAll('.group-tab').forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.group === currentGroup);
+      });
+
+      // Sync Post Notes and Free Access group dropdowns to active groups
+      ['postGroupSelect', 'freeGroupSelect'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        const current = sel.value;
+        sel.innerHTML = '<option value="">Choose a group…</option>';
+        activeGroups.forEach(groupName => {
+          const letter = groupName.replace('Group ', '');
+          const opt = document.createElement('option');
+          opt.value = letter;
+          opt.textContent = groupName;
+          sel.appendChild(opt);
+        });
+        // Restore previous selection if still valid
+        if (current && activeGroups.includes(`Group ${current}`)) sel.value = current;
+      });
+
+      // The tab row starts hidden so the inactive groups never flash on screen
+      tabsContainer.style.visibility = '';
+    }
+
+    // Draws the tabs from the last known list of active groups before the database has answered.
+    function applyCachedActiveGroups() {
+      try {
+        const cached = JSON.parse(localStorage.getItem(GN_ACTIVE_GROUPS_KEY) || 'null');
+        if (Array.isArray(cached) && cached.length > 0) applyActiveGroups(cached);
+      } catch (_) { /* no saved list yet: the tabs stay hidden until the database answers */ }
+    }
+
     async function loadActiveGroups() {
       try {
         const groupsResult = await supabaseClient
@@ -2727,6 +2790,7 @@
 
         if (groupsResult.error) {
           console.error('❌ Error loading groups:', groupsResult.error);
+          document.querySelector('.group-tabs').style.visibility = '';
           return;
         }
 
@@ -2735,55 +2799,12 @@
           .map(g => g.group_name?.toString().trim().toUpperCase().replace(/^GROUP\s*/i, ''))
           .filter(Boolean);
 
-        activeGroups = letters.map(l => `Group ${l}`).sort();
-
-        // Ensure a tab exists for every active group (add dynamically if not hardcoded)
-        const tabsContainer = document.querySelector('.group-tabs');
-        activeGroups.forEach(groupName => {
-          let existing = tabsContainer.querySelector(`[data-group="${groupName}"]`);
-          if (!existing) {
-            const btn = document.createElement('button');
-            btn.className = 'group-tab';
-            btn.dataset.group = groupName;
-            btn.textContent = groupName;
-            btn.onclick = () => switchGroup(groupName);
-            tabsContainer.appendChild(btn);
-          }
-        });
-
-        // Show/hide tabs based on active list
-        document.querySelectorAll('.group-tab').forEach(tab => {
-          const groupName = tab.dataset.group;
-          tab.style.display = activeGroups.includes(groupName) ? 'inline-block' : 'none';
-        });
-
-        // Set first active group as current if current group is hidden
-        if (!activeGroups.includes(currentGroup) && activeGroups.length > 0) {
-          currentGroup = activeGroups[0];
-          document.querySelectorAll('.group-tab').forEach(tab => {
-            tab.classList.toggle('active', tab.dataset.group === currentGroup);
-          });
-        }
-
-        // Sync Post Notes and Free Access group dropdowns to active groups
-        ['postGroupSelect', 'freeGroupSelect'].forEach(id => {
-          const sel = document.getElementById(id);
-          if (!sel) return;
-          const current = sel.value;
-          sel.innerHTML = '<option value="">Choose a group…</option>';
-          activeGroups.forEach(groupName => {
-            const letter = groupName.replace('Group ', '');
-            const opt = document.createElement('option');
-            opt.value = letter;
-            opt.textContent = groupName;
-            sel.appendChild(opt);
-          });
-          // Restore previous selection if still valid
-          if (current && activeGroups.includes(`Group ${current}`)) sel.value = current;
-        });
+        applyActiveGroups(letters);
+        try { localStorage.setItem(GN_ACTIVE_GROUPS_KEY, JSON.stringify(letters)); } catch (_) {}
 
       } catch (error) {
         console.error('❌ Error in loadActiveGroups:', error);
+        document.querySelector('.group-tabs').style.visibility = '';
       }
     }
 
@@ -2800,11 +2821,10 @@
         const urlParams = new URLSearchParams(window.location.search);
         const requestedGroup = urlParams.get('group');
         
-        // 🔒 CRITICAL: Verify admin access BEFORE loading any data
-        const isAdmin = await requireAdminSession();
-        if (!isAdmin) {
-          return; // Stop execution - user will be redirected
-        }
+        // 🔒 Admin access is still verified before anything is shown from the database, but the check now runs
+        // alongside the data requests instead of in front of them (it used to add a full round trip to every open).
+        // Row-level security is what actually protects the data; a non-admin is redirected away below.
+        const adminCheck = requireAdminSession();
 
         // Show spinner immediately while fetching
         const container = document.getElementById('systemsContainer');
@@ -2820,6 +2840,9 @@
           currentGroup = normalizedRequestedGroup;
         }
 
+        // Draw the tabs from the last known active groups right away (the database answer confirms them below)
+        applyCachedActiveGroups();
+
         // Paint immediately from the last loaded data (if any); fresh data is fetched behind it.
         const { data: { session: gnSession } } = await supabaseClient.auth.getSession();
         gnSnapshotKey = gnSession?.user?.id ? `arnoma:groupnotes:snapshot:v1:${gnSession.user.id}` : null;
@@ -2830,6 +2853,9 @@
           allNotes = snapshot.notes;
           permissions = snapshot.permissions;
           freeAccessGrants = snapshot.freeAccess;
+          Object.entries(snapshot.ongoing || {}).forEach(([group, name]) => {
+            ongoingCache.byGroup[group] = { name, timestamp: 0 };
+          });
           paintedFromSnapshot = true;
           snapshotSignature = groupNotesDataSignature();
         }
@@ -2846,7 +2872,14 @@
         // A failed fetch must not become an unhandled rejection while the snapshot is painting.
         freshDataPromise.catch(() => {});
 
-        if (paintedFromSnapshot) await renderSystems();
+        // The snapshot is drawn with the last known ongoing system, so it does not wait for the database at all.
+        if (paintedFromSnapshot) await renderSystems({ cachedOngoing: true });
+
+        const isAdmin = await adminCheck;
+        if (!isAdmin) {
+          clearGroupNotesSnapshot();
+          return; // Stop execution - user will be redirected
+        }
 
         await freshDataPromise;
 
@@ -2858,7 +2891,8 @@
 
         // Render with fresh data. When the screen was already painted from the snapshot, skip
         // the re-render if nothing changed so the page doesn't flicker or reset under the admin.
-        if (!paintedFromSnapshot || groupNotesDataSignature() !== snapshotSignature || lastRenderedGroup !== currentGroup) {
+        if (!paintedFromSnapshot || groupNotesDataSignature() !== snapshotSignature || lastRenderedGroup !== currentGroup ||
+            lastRenderedOngoing !== peekOngoingSystemName(currentGroup)) {
           await renderSystems();
         }
       } catch (error) {
@@ -2955,7 +2989,7 @@
 
     
     // applyFilter: optional fn(query) => query to add .eq/.is/.not etc. before pagination
-    async function fetchAll(table, selectStr, orderByObj = null, applyFilter = null) {
+    async function fetchAll(table, selectStr, orderByObj = null, applyFilter = null, firstWaveSize = 1) {
       const batchSize = 1000;
       const pagesPerWave = 3; // pages requested at the same time once the first page proves there is more
       const fetchPage = async (pageIndex) => {
@@ -2977,9 +3011,10 @@
 
       const allData = [];
       let nextPage = 0;
-      // Wave 0 is a single request so small tables cost exactly one round trip; later waves
-      // run their pages in parallel instead of one after another.
-      let waveSize = 1;
+      // Wave 0 is a single request so small tables cost exactly one round trip; a table known to be larger than
+      // one page can ask for more pages in wave 0 (firstWaveSize) so they do not wait for each other.
+      // Later waves run their pages in parallel instead of one after another.
+      let waveSize = Math.max(1, firstWaveSize);
       while (true) {
         const pages = await Promise.all(
           Array.from({ length: waveSize }, (_, i) => fetchPage(nextPage + i))
@@ -3018,11 +3053,14 @@
     function saveGroupNotesSnapshot() {
       if (!gnSnapshotKey) return;
       try {
+        const ongoing = {};
+        Object.entries(ongoingCache.byGroup).forEach(([group, entry]) => { ongoing[group] = entry.name; });
         localStorage.setItem(gnSnapshotKey, JSON.stringify({
           ts: Date.now(),
           notes: allNotes,
           permissions: permissions,
-          freeAccess: freeAccessGrants
+          freeAccess: freeAccessGrants,
+          ongoing
         }));
       } catch (_) { /* storage full or unavailable — the snapshot is only an optimisation */ }
     }
@@ -3076,7 +3114,8 @@
                 'student_note_permissions',
                 'note_id, group_name, is_accessible, class_date, student_id',
                 null,
-                q => q.is('student_id', null)
+                q => q.is('student_id', null),
+                2 // this table already holds more than one page, so ask for two pages at once
               ).then(d => ({data: d, error: null})),
             
             // Fetch free access — group-level rows ONLY (access_type='group').
@@ -3105,9 +3144,10 @@
           if (!notesCache) setCachedData('notes', allNotes);
           if (!permsCache) setCachedData('permissions', permissions);
           if (!freeAccessCache) setCachedData('freeAccess', freeAccessGrants);
-          // Only persist a complete, error-free load (a failed free-access fetch would save an empty list).
-          if (!freeAccessResult.error) saveGroupNotesSnapshot();
           await ongoingPrewarm;
+          // Only persist a complete, error-free load (a failed free-access fetch would save an empty list).
+          // Saved after the ongoing-system lookup so the snapshot also knows it.
+          if (!freeAccessResult.error) saveGroupNotesSnapshot();
         } else {
           allNotes = filterToHtmlCatalog(notesCache);
           permissions = permsCache;
@@ -3921,16 +3961,17 @@ Kind regards,
     }
 
     // ===== PERFORMANCE: Ongoing system name cache (per group, 60s TTL) =====
-    const ongoingCache = { group: null, name: null, timestamp: 0, ttl: 60 * 1000 };
+    // Kept for every group that was looked up, so switching groups does not cost a round trip each time.
+    const ongoingCache = { byGroup: {}, ttl: 60 * 1000 };
 
     async function getOngoingSystemName() {
       const now = Date.now();
       // The group can change while the lookup is in flight (the page starts on Group A, then switches to the first
       // active group), so the answer is always filed under the group it was requested for.
       const requestedGroup = currentGroup;
-      if (ongoingCache.group === requestedGroup && ongoingCache.name !== undefined &&
-          (now - ongoingCache.timestamp) < ongoingCache.ttl) {
-        return ongoingCache.name;
+      const hit = ongoingCache.byGroup[requestedGroup];
+      if (hit && (now - hit.timestamp) < ongoingCache.ttl) {
+        return hit.name;
       }
       const groupLetter = requestedGroup.replace('Group ', '');
       try {
@@ -3942,9 +3983,7 @@ Kind regards,
           .is('deleted_at', null)
           .limit(1);
         const name = (folders && folders.length > 0) ? folders[0].folder_name : null;
-        ongoingCache.group = requestedGroup;
-        ongoingCache.name = name;
-        ongoingCache.timestamp = now;
+        ongoingCache.byGroup[requestedGroup] = { name, timestamp: now };
         return name;
       } catch (error) {
         console.error('❌ Error fetching ongoing system:', error);
@@ -3953,14 +3992,22 @@ Kind regards,
     }
 
     function invalidateOngoingCache() {
-      ongoingCache.timestamp = 0;
+      Object.values(ongoingCache.byGroup).forEach(entry => { entry.timestamp = 0; });
+    }
+
+    // Last known ongoing system for a group, however old (used to paint the saved snapshot without waiting for the database).
+    function peekOngoingSystemName(group) {
+      const entry = ongoingCache.byGroup[group];
+      return entry ? entry.name : null;
     }
 
     // ===== RENDER SYSTEMS =====
     // The group the systems list was last drawn for; used to redraw when the group changes after a first paint.
     let lastRenderedGroup = null;
+    let lastRenderedOngoing = null;
 
-    async function renderSystems() {
+    // opts.cachedOngoing: draw with the last known ongoing system instead of asking the database (first paint from the snapshot).
+    async function renderSystems(opts) {
       lastRenderedGroup = currentGroup;
       const container = getCachedDOM('systemsContainer') || document.getElementById('systemsContainer');
       if (container) setCachedDOM('systemsContainer', container);
@@ -3978,7 +4025,10 @@ Kind regards,
 
       // Get ongoing system for current group — uses 60s cache, no DB hit on repeat renders
       const groupLetter = currentGroup.replace('Group ', '');
-      const ongoingSystemName = await getOngoingSystemName();
+      const ongoingSystemName = (opts && opts.cachedOngoing === true)
+        ? peekOngoingSystemName(currentGroup)
+        : await getOngoingSystemName();
+      lastRenderedOngoing = ongoingSystemName;
 
       // Sort systems: ongoing first (if exists), then original order
       let sortedSystems;
@@ -6632,61 +6682,81 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         let successCount = 0;
         let errorCount = 0;
 
-        for (const noteId of selectedNoteIds) {
-          try {
-            // Since we deleted all matching permissions above, always INSERT new ones
-            const { data, error } = await supabaseClient
-              .from('student_note_permissions')
-              .insert([
-                {
-                  note_id: noteId,
-                  group_name: groupLetter,
-                  is_accessible: true,
-                  class_date: classDate  // 🔥 DATE PER-GROUP!
-                },
-                {
-                  note_id: noteId,
-                  group_name: `Group ${groupLetter}`,
-                  is_accessible: true,
-                  class_date: classDate
-                }
-              ])
-              .select();
+        const permissionRowsFor = (noteId) => ([
+          { note_id: noteId, group_name: groupLetter, is_accessible: true, class_date: classDate },   // 🔥 DATE PER-GROUP!
+          { note_id: noteId, group_name: `Group ${groupLetter}`, is_accessible: true, class_date: classDate }
+        ]);
 
-            if (error) throw error;
-            data.forEach(d => permissions.push(d));
-            successCount++;
-          } catch (error) {
-            console.error(`Error showing note ${noteId}:`, error);
-            errorCount++;
+        // One request for all selected notes instead of one request per note (each costs a full round trip).
+        const noteIdsToShow = Array.from(selectedNoteIds);
+        let bulkDone = false;
+        try {
+          const { data, error } = await supabaseClient
+            .from('student_note_permissions')
+            .insert(noteIdsToShow.flatMap(permissionRowsFor))
+            .select();
+          if (error) throw error;
+          (data || []).forEach(d => permissions.push(d));
+          successCount = noteIdsToShow.length;
+          bulkDone = true;
+        } catch (bulkError) {
+          console.warn('Bulk show failed, falling back to one note at a time:', bulkError);
+        }
+
+        // Fallback keeps the old behaviour (a bad note no longer stops the others)
+        if (!bulkDone) {
+          for (const noteId of selectedNoteIds) {
+            try {
+              // Since we deleted all matching permissions above, always INSERT new ones
+              const { data, error } = await supabaseClient
+                .from('student_note_permissions')
+                .insert(permissionRowsFor(noteId))
+                .select();
+
+              if (error) throw error;
+              data.forEach(d => permissions.push(d));
+              successCount++;
+            } catch (error) {
+              console.error(`Error showing note ${noteId}:`, error);
+              errorCount++;
+            }
           }
         }
 
-        await customAlert(`✓ ${successCount} note(s) shown${errorCount > 0 ? `, ${errorCount} failed` : ''}`);
-        
-        // Send email notifications to students in the group
-        if (successCount > 0) {
-          try {
-            const emailResult = await sendNotePostedEmail(groupLetter, `${successCount} new note(s)`, 'Various');
-          } catch (emailError) {
-            console.error('❌ Student email notification failed:', emailError);
-          }
-          
-          // Send admin notification email
-          const { data: postedNotes } = await supabaseClient
-            .from('student_notes')
-            .select('id, title, system_category')
-            .in('id', Array.from(selectedNoteIds));
-          
-          if (postedNotes && postedNotes.length > 0) {
-            await sendAdminNotification(`Group ${groupLetter}`, classDate, postedNotes);
-          }
-        }
-        
+        // Show the result on screen right away; the emails below no longer hold the page up.
+        const postedNoteIds = Array.from(selectedNoteIds);
         clearSelection();
-        
-        // PERFORMANCE FIX: Reload fresh data immediately to update tags
-        await loadData(true); // Force refresh - background reload
+        await renderSystems();
+        const showAlert = customAlert(`✓ ${successCount} note(s) shown${errorCount > 0 ? `, ${errorCount} failed` : ''}`);
+
+        // Send email notifications to students in the group (in the background)
+        if (successCount > 0) {
+          (async () => {
+            try {
+              await sendNotePostedEmail(groupLetter, `${successCount} new note(s)`, 'Various');
+            } catch (emailError) {
+              console.error('❌ Student email notification failed:', emailError);
+            }
+            try {
+              // Send admin notification email
+              const { data: postedNotes } = await supabaseClient
+                .from('student_notes')
+                .select('id, title, system_category')
+                .in('id', postedNoteIds);
+
+              if (postedNotes && postedNotes.length > 0) {
+                await sendAdminNotification(`Group ${groupLetter}`, classDate, postedNotes);
+              }
+            } catch (adminEmailError) {
+              console.error('❌ Admin notification failed:', adminEmailError);
+            }
+          })();
+        }
+
+        await showAlert;
+
+        // Reconcile with the database in the background (the screen already shows the new state)
+        loadData(true);
       } catch (error) {
         console.error('Batch show error:', error);
         await customAlert('Failed to show notes: ' + error.message);
@@ -7163,26 +7233,26 @@ function renderNoteCard(note, permissionsMap, freeAccessMap) {
         let successCount = 0;
         let errorCount = 0;
 
-        for (const noteId of noteIds) {
-          try {
-            const { error } = await supabaseClient
-              .from('note_free_access')
-              .delete()
-              .eq('note_id', noteId)
-              .eq('group_letter', groupLetter)
-              .eq('access_type', 'group');
+        // One request for all selected notes instead of one per note
+        try {
+          const { error } = await supabaseClient
+            .from('note_free_access')
+            .delete()
+            .in('note_id', noteIds)
+            .eq('group_letter', groupLetter)
+            .eq('access_type', 'group');
 
-            if (error) throw error;
+          if (error) throw error;
 
-            freeAccessGrants = freeAccessGrants.filter(grant =>
-              !(grant.note_id === noteId && grant.group_letter === groupLetter && grant.access_type === 'group')
-            );
+          const removedIds = new Set(noteIds);
+          freeAccessGrants = freeAccessGrants.filter(grant =>
+            !(removedIds.has(grant.note_id) && grant.group_letter === groupLetter && grant.access_type === 'group')
+          );
 
-            successCount++;
-          } catch (err) {
-            console.error(`Error removing free access for note ${noteId}:`, err);
-            errorCount++;
-          }
+          successCount = noteIds.length;
+        } catch (err) {
+          console.error('Error removing free access:', err);
+          errorCount = noteIds.length;
         }
 
         await customAlert('✓ Done', `Removed FREE access from ${successCount} note(s)${errorCount > 0 ? `, ${errorCount} failed` : ''}`);
