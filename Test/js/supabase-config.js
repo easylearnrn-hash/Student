@@ -30,12 +30,18 @@ function initSupabase() {
       headers['x-owner-id'] = _currentOwnerHeader;
     }
 
+    // A tab-only login (a student who signed in while an admin is signed in elsewhere in this browser, or View as Student)
+    // keeps its session in this tab, so it never replaces the shared admin login. See student-portal.html.
+    const tabOnly = sessionStorage.getItem('arnoma:tab-session') === '1';
+
     _supabaseClient = window.supabase.createClient(
       SUPABASE_CONFIG.url,
       SUPABASE_CONFIG.anonKey,
       {
         global: { headers },
-        auth:   { persistSession: true, autoRefreshToken: true }
+        auth:   tabOnly
+          ? { persistSession: true, autoRefreshToken: true, storage: window.sessionStorage, storageKey: 'sb-zlvnxvrzotamhpezqedr-tab-auth-token' }
+          : { persistSession: true, autoRefreshToken: true }
       }
     );
 

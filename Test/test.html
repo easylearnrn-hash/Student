@@ -6057,10 +6057,15 @@ const SESSION_ROLE = {
 };
 
 function initSessionRole() {
+  // A tab-only login must not read the admin's shared flags (they belong to the admin signed in in the other tabs)
+  const tabOnly = sessionStorage.getItem('arnoma:tab-session') === '1';
+  const shared = tabOnly ? { getItem: () => null } : localStorage;
+
   const loggedIn =
     sessionStorage.getItem('isLoggedIn') === 'true' ||
-    localStorage.getItem('isLoggedIn') === 'true' ||
-    !!localStorage.getItem('sb-zlvnxvrzotamhpezqedr-auth-token');
+    shared.getItem('isLoggedIn') === 'true' ||
+    !!shared.getItem('sb-zlvnxvrzotamhpezqedr-auth-token') ||
+    !!sessionStorage.getItem('sb-zlvnxvrzotamhpezqedr-tab-auth-token');
 
   if (!loggedIn) {
     // Not authenticated — send to the ARNOMA login page
@@ -6076,12 +6081,12 @@ function initSessionRole() {
   // Once an admin is signed in they stay an admin for the whole session, whatever the network does.
   const isAdmin =
     sessionStorage.getItem('isAdmin') === 'true' ||
-    localStorage.getItem('isAdmin') === 'true' ||
-    localStorage.getItem('arnoma:is_admin') === 'true';
+    shared.getItem('isAdmin') === 'true' ||
+    shared.getItem('arnoma:is_admin') === 'true';
 
   const storedRole = (
     sessionStorage.getItem('userRole') ||
-    localStorage.getItem('userRole') ||
+    shared.getItem('userRole') ||
     ''
   ).toLowerCase().trim();
 
@@ -6094,8 +6099,8 @@ function initSessionRole() {
   SESSION_ROLE.userName =
     sessionStorage.getItem('userName') ||
     sessionStorage.getItem('teacherName') ||
-    localStorage.getItem('userName') ||
-    localStorage.getItem('teacherName') ||
+    shared.getItem('userName') ||
+    shared.getItem('teacherName') ||
     null;
 
   // A user is a teacher if:
@@ -6213,14 +6218,19 @@ let _loggingOut = false;
 async function logoutFromLogo() {
   if (_loggingOut) return;
   _loggingOut = true;
+  // A tab-only login ends with the tab: the shared (localStorage) login and flags belong to the admin in the other tabs
+  const tabOnly = sessionStorage.getItem('arnoma:tab-session') === '1';
   try {
     const client = (typeof initSupabase === 'function') ? initSupabase() : null;
-    if (client && client.auth) await Promise.race([client.auth.signOut(), new Promise(r => setTimeout(r, 4000))]);
+    // Sign out THIS device only, so the same account staying signed in on its other devices is not logged out
+    if (client && client.auth) await Promise.race([client.auth.signOut({ scope: 'local' }), new Promise(r => setTimeout(r, 4000))]);
   } catch (e) { /* sign out failed or timed out: the local session is wiped below either way */ }
   try {
-    Object.keys(localStorage)
-      .filter(k => k.startsWith('sb-') || k.startsWith('arnoma:') || ['isLoggedIn', 'isAdmin', 'userRole', 'userName', 'userEmail', 'teacherEmail', 'teacherName', 'student_login_id', 'student_login_name', 'is_admin_viewing'].includes(k))
-      .forEach(k => localStorage.removeItem(k));
+    if (!tabOnly) {
+      Object.keys(localStorage)
+        .filter(k => k.startsWith('sb-') || k.startsWith('arnoma:') || ['isLoggedIn', 'isAdmin', 'userRole', 'userName', 'userEmail', 'teacherEmail', 'teacherName', 'student_login_id', 'student_login_name', 'is_admin_viewing'].includes(k))
+        .forEach(k => localStorage.removeItem(k));
+    }
     sessionStorage.clear();
   } catch (e) { /* storage unavailable */ }
   const loginUrl = new URL('../index.html', window.location.href).href;
@@ -12220,9 +12230,11 @@ function closeSaveModal() {
 // One shared server-side admin check (admin_accounts row for the signed-in user). The in-flight/positive
 // result is reused so the highlighter and inbox buttons do not each repeat the session + database round trips.
 function adminFlagSet() {
+  if (sessionStorage.getItem('arnoma:tab-session') === '1') return false;   // the shared admin flag is not this tab's login
   try { return localStorage.getItem('arnoma:is_admin') === 'true'; } catch (e) { return false; }
 }
 function adminHintValid() {
+  if (sessionStorage.getItem('arnoma:tab-session') === '1') return false;
   if (adminFlagSet()) return true;
   try {
     const tok = JSON.parse(localStorage.getItem('sb-zlvnxvrzotamhpezqedr-auth-token') || 'null');

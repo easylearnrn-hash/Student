@@ -1021,9 +1021,14 @@
         // Clear any stale/stuck Supabase session from a previous login.
         // A dangling session token can cause signInWithPassword to hang
         // while the client tries to silently refresh/exchange the old token.
-        try {
-          await supabase.auth.signOut();
-        } catch (_) { /* ignore — we don't care if there was no session */ }
+        // This clears THIS browser's saved login only (never a sign-out of the account on its other devices).
+        // When an admin is signed in here, a student/Test login uses its own tab-only session, so the admin's login stays.
+        const adminSignedInHere = (mode === 'student' || mode === 'nclex') && localStorage.getItem('arnoma:is_admin') === 'true';
+        if (!adminSignedInHere) {
+          try {
+            await supabase.auth.signOut({ scope: 'local' });
+          } catch (_) { /* ignore — we don't care if there was no session */ }
+        }
 
         // Safety net: if the auth call still never resolves (network hang, Supabase timeout),
         // unblock the button after 25 seconds so the user isn't stuck indefinitely.
@@ -1129,13 +1134,13 @@
 
           if (!studentData) {
             console.error('❌ Account not found in students table');
-            await supabase.auth.signOut();
+            await supabase.auth.signOut({ scope: 'local' });
             throw new Error('Account not found. Please contact administrator.');
           }
 
           if (studentData.role !== 'admin') {
             console.error('❌ Not an admin account');
-            await supabase.auth.signOut();
+            await supabase.auth.signOut({ scope: 'local' });
             throw new Error('This email is not an admin account. Please use Student Login tab.');
           }
 
@@ -1158,19 +1163,34 @@
       async function handleNclexTestLogin(email, password) {
         const rememberMe = rememberMeCheckbox.checked;
 
-        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+        // If an admin is signed in in this browser, the login starts in this tab only. A student then never replaces
+        // the admin login the other tabs share; an admin who signs in here is moved to the shared login below.
+        const adminSignedInHere = localStorage.getItem('arnoma:is_admin') === 'true';
+        const loginClient = adminSignedInHere
+          ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+              auth: {
+                storage: window.sessionStorage,
+                storageKey: 'sb-zlvnxvrzotamhpezqedr-tab-auth-token',
+                autoRefreshToken: true,
+                persistSession: true,
+                detectSessionInUrl: false
+              }
+            })
+          : supabase;
+
+        const { data, error } = await loginClient.auth.signInWithPassword({ email, password });
         if (error) throw new Error(error.message);
         const user = data?.user;
         if (!user) throw new Error('Login failed. Please try again.');
 
         const deny = async (message) => {
-          await supabase.auth.signOut();
+          await loginClient.auth.signOut({ scope: 'local' });
           throw new Error(message);
         };
 
         let isAdmin = MASTER_ACCESS_EMAILS.includes((user.email || '').toLowerCase());
         if (!isAdmin) {
-          const { data: adminRow } = await supabase
+          const { data: adminRow } = await loginClient
             .from('admin_accounts')
             .select('auth_user_id')
             .eq('auth_user_id', user.id)
@@ -1180,7 +1200,7 @@
 
         let student = null;
         if (!isAdmin) {
-          const lookup = () => supabase
+          const lookup = () => loginClient
             .from('students')
             .select('role, name, status')
             .eq('auth_user_id', user.id)
@@ -1188,7 +1208,7 @@
           ({ data: student } = await lookup());
           if (!student) {
             // First login after registering: link the auth account to its student record, then re-read it
-            await autoLinkStudentAccount(user);
+            await autoLinkStudentAccount(user, loginClient);
             ({ data: student } = await lookup());
           }
           if (!student) await deny('Account not found. Please contact administrator.');
@@ -1199,28 +1219,45 @@
           }
         }
 
-        if (rememberMe) {
-          localStorage.setItem('arnoma:remember-me', 'true');
-          localStorage.setItem('arnoma:session-expiry', Date.now() + (30 * 24 * 60 * 60 * 1000));
-        } else {
-          localStorage.removeItem('arnoma:remember-me');
-          localStorage.removeItem('arnoma:session-expiry');
+        // An admin signing in here becomes the normal shared admin login; only a non-admin stays tab-only.
+        if (adminSignedInHere && isAdmin && data.session) {
+          await supabase.auth.setSession({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
+          await loginClient.auth.signOut({ scope: 'local' });
         }
-        if (data.session && window.ArnomaAuth?.saveSessionSnapshot) {
-          window.ArnomaAuth.saveSessionSnapshot(data.session);
+        const tabOnly = adminSignedInHere && !isAdmin;
+
+        if (!tabOnly) {
+          if (rememberMe) {
+            localStorage.setItem('arnoma:remember-me', 'true');
+            localStorage.setItem('arnoma:session-expiry', Date.now() + (30 * 24 * 60 * 60 * 1000));
+          } else {
+            localStorage.removeItem('arnoma:remember-me');
+            localStorage.removeItem('arnoma:session-expiry');
+          }
+          if (data.session && window.ArnomaAuth?.saveSessionSnapshot) {
+            window.ArnomaAuth.saveSessionSnapshot(data.session);
+          }
         }
 
         // Flags test.html reads. Teacher flags are cleared for non-admins so a student can never inherit a previous admin's.
         const displayName = student?.name || (user.email || '').split('@')[0];
         const staleKeys = ['student_login_id', 'student_login_name', 'is_admin_viewing', 'admin_session_backup'];
         if (!isAdmin) staleKeys.push('isAdmin', 'userRole', 'teacherName');
-        staleKeys.forEach(key => { sessionStorage.removeItem(key); localStorage.removeItem(key); });
+        staleKeys.forEach(key => {
+          sessionStorage.removeItem(key);
+          if (!tabOnly) localStorage.removeItem(key);   // the shared copies may belong to the admin in the other tabs
+        });
         sessionStorage.setItem('isLoggedIn', 'true');
-        localStorage.setItem('isLoggedIn', 'true');
         sessionStorage.setItem('userName', displayName);
-        localStorage.setItem('userName', displayName);
-        if (isAdmin) localStorage.setItem('arnoma:is_admin', 'true');
-        else localStorage.removeItem('arnoma:is_admin');
+        if (tabOnly) {
+          sessionStorage.setItem('arnoma:tab-session', '1');
+        } else {
+          sessionStorage.removeItem('arnoma:tab-session');
+          localStorage.setItem('isLoggedIn', 'true');
+          localStorage.setItem('userName', displayName);
+          if (isAdmin) localStorage.setItem('arnoma:is_admin', 'true');
+          else localStorage.removeItem('arnoma:is_admin');
+        }
 
         showSuccess('Login successful! Opening the test...');
         setTimeout(() => { window.location.href = 'Test/test.html'; }, 600);
@@ -1338,13 +1375,13 @@
 
           if (!studentData) {
             console.error('❌ Account not found in students table');
-            await loginClient.auth.signOut();
+            await loginClient.auth.signOut({ scope: 'local' });
             throw new Error('Account not found. Please contact administrator.');
           }
 
           if (studentData.role === 'admin') {
             console.error('❌ This is an admin account');
-            await loginClient.auth.signOut();
+            await loginClient.auth.signOut({ scope: 'local' });
             throw new Error('This is an admin account. Please use Admin Login tab.');
           }
 
@@ -1559,7 +1596,7 @@
           } else {
             // Every check ran and no student or admin exists for this session - clear it
             console.log('❌ No matching student or admin found for this session, clearing...');
-            await supabase.auth.signOut();
+            await supabase.auth.signOut({ scope: 'local' });
             localStorage.clear();
             sessionStorage.clear();
             console.log('🔄 Session cleared, please log in again');
@@ -1836,14 +1873,14 @@
       if (masterModalClose) {
         masterModalClose.onclick = () => {
           closeMasterAccessModal();
-          supabase.auth.signOut().catch(e => console.warn(e));
+          supabase.auth.signOut({ scope: 'local' }).catch(e => console.warn(e));
         };
       }
       if (masterAccessModal) {
         masterAccessModal.onclick = e => {
           if (e.target === masterAccessModal) {
             closeMasterAccessModal();
-            supabase.auth.signOut().catch(e => console.warn(e));
+            supabase.auth.signOut({ scope: 'local' }).catch(e => console.warn(e));
           }
         };
       }
@@ -1959,7 +1996,7 @@
       window.cancelMasterAccess = async function() {
         closeMasterAccessModal();
         try {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
         } catch (e) {
           console.warn('Error signing out on cancel', e);
         }
