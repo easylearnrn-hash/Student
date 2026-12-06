@@ -2776,8 +2776,9 @@
     function applyCachedActiveGroups() {
       try {
         const cached = JSON.parse(localStorage.getItem(GN_ACTIVE_GROUPS_KEY) || 'null');
-        if (Array.isArray(cached) && cached.length > 0) applyActiveGroups(cached);
+        if (Array.isArray(cached) && cached.length > 0) { applyActiveGroups(cached); return true; }
       } catch (_) { /* no saved list yet: the tabs stay hidden until the database answers */ }
+      return false;
     }
 
     async function loadActiveGroups() {
@@ -2841,12 +2842,14 @@
         }
 
         // Draw the tabs from the last known active groups right away (the database answer confirms them below)
-        applyCachedActiveGroups();
+        const activeGroupsKnown = applyCachedActiveGroups();
 
         // Paint immediately from the last loaded data (if any); fresh data is fetched behind it.
         const { data: { session: gnSession } } = await supabaseClient.auth.getSession();
         gnSnapshotKey = gnSession?.user?.id ? `arnoma:groupnotes:snapshot:v1:${gnSession.user.id}` : null;
-        const snapshot = loadGroupNotesSnapshot();
+        // Without a requested group or a saved list of active groups the page does not know which group is first yet
+        // (it would start on Group A), so the snapshot is not painted for the wrong group.
+        const snapshot = (activeGroupsKnown || normalizedRequestedGroup) ? loadGroupNotesSnapshot() : null;
         let paintedFromSnapshot = false;
         let snapshotSignature = null;
         if (snapshot) {
@@ -3931,8 +3934,9 @@ Kind regards,
         showToast(`✅ Ongoing status cleared for Group ${groupLetter}`, 'success');
       }
       
-      // Invalidate ongoing cache so next render fetches fresh state
-      invalidateOngoingCache();
+      // The database now holds the new answer: remember it (cache + snapshot) and move the ongoing system to the top at once
+      setOngoingSystemLocally(`Group ${groupLetter}`, isChecked ? systemName : null);
+      await renderSystems();
 
       // Save to localStorage (for backwards compatibility)
       localStorage.setItem('arnoma-ongoing-systems', JSON.stringify(ongoingSystemsMap));
@@ -3960,39 +3964,67 @@ Kind regards,
       }
     }
 
-    // ===== PERFORMANCE: Ongoing system name cache (per group, 60s TTL) =====
-    // Kept for every group that was looked up, so switching groups does not cost a round trip each time.
+    // ===== PERFORMANCE: Ongoing system cache (all groups from one query) =====
+    // One query answers for every group, so opening the page or switching tabs never waits on a lookup per group.
+    // timestamp 0 means "not confirmed by the database yet" (painted from the saved snapshot) and always waits for a fresh answer;
+    // an older confirmed answer is shown at once and refreshed in the background.
     const ongoingCache = { byGroup: {}, ttl: 60 * 1000 };
+    let ongoingInFlight = null;
+
+    function refreshOngoingSystems() {
+      if (!ongoingInFlight) {
+        ongoingInFlight = (async () => {
+          const { data, error } = await supabaseClient
+            .from('note_folders')
+            .select('folder_name, group_letter')
+            .eq('is_current', true)
+            .not('group_letter', 'is', null)
+            .is('deleted_at', null);
+          if (error) throw error;
+          const names = {};
+          (data || []).forEach(row => {
+            const letter = String(row.group_letter).trim().toUpperCase();
+            if (letter && !(letter in names)) names[letter] = row.folder_name;
+          });
+          const now = Date.now();
+          const groups = new Set([...activeGroups, currentGroup, ...Object.keys(names).map(l => `Group ${l}`)]);
+          groups.forEach(group => {
+            ongoingCache.byGroup[group] = { name: names[group.replace('Group ', '').trim().toUpperCase()] || null, timestamp: now };
+          });
+        })().finally(() => { ongoingInFlight = null; });
+      }
+      return ongoingInFlight;
+    }
 
     async function getOngoingSystemName() {
-      const now = Date.now();
-      // The group can change while the lookup is in flight (the page starts on Group A, then switches to the first
-      // active group), so the answer is always filed under the group it was requested for.
       const requestedGroup = currentGroup;
       const hit = ongoingCache.byGroup[requestedGroup];
-      if (hit && (now - hit.timestamp) < ongoingCache.ttl) {
+      if (hit && hit.timestamp > 0) {
+        if ((Date.now() - hit.timestamp) >= ongoingCache.ttl) {
+          // Stale: answer now, and redraw only if the database says something different.
+          refreshOngoingSystems().then(() => {
+            if (currentGroup === requestedGroup && lastRenderedGroup === requestedGroup &&
+                lastRenderedOngoing !== peekOngoingSystemName(requestedGroup)) {
+              renderSystems({ cachedOngoing: true });
+            }
+          }).catch(() => {});
+        }
         return hit.name;
       }
-      const groupLetter = requestedGroup.replace('Group ', '');
       try {
-        const { data: folders } = await supabaseClient
-          .from('note_folders')
-          .select('folder_name')
-          .eq('is_current', true)
-          .eq('group_letter', groupLetter)
-          .is('deleted_at', null)
-          .limit(1);
-        const name = (folders && folders.length > 0) ? folders[0].folder_name : null;
-        ongoingCache.byGroup[requestedGroup] = { name, timestamp: now };
-        return name;
+        await refreshOngoingSystems();
+        const fresh = ongoingCache.byGroup[requestedGroup];
+        return fresh ? fresh.name : null;
       } catch (error) {
         console.error('❌ Error fetching ongoing system:', error);
-        return null;
+        return hit ? hit.name : null;
       }
     }
 
-    function invalidateOngoingCache() {
-      Object.values(ongoingCache.byGroup).forEach(entry => { entry.timestamp = 0; });
+    // Records a change made on this page straight into the cache and the saved snapshot, so the next open already knows it.
+    function setOngoingSystemLocally(group, name) {
+      ongoingCache.byGroup[group] = { name: name || null, timestamp: Date.now() };
+      saveGroupNotesSnapshot();
     }
 
     // Last known ongoing system for a group, however old (used to paint the saved snapshot without waiting for the database).
