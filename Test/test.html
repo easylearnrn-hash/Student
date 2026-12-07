@@ -6784,7 +6784,7 @@ function showTeacherAnswerPanel() {
   const correctOptions = question.options.filter(opt => 
     question.correct.map(String).includes(String(opt.id))
   );
-  const correctTexts = correctOptions.map(opt => opt.text).join(', ');
+  const correctTexts = correctOptions.map(opt => optionTextHtml(opt.text)).join(', ');
   
   teacherPanel.innerHTML = `
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid rgba(201,168,76,0.25);">
@@ -6911,7 +6911,7 @@ function revealAllAnswers() {
             background:${isCorrect ? 'rgba(34,197,94,0.3)' : 'rgba(255,255,255,0.08)'};
             border:2px solid ${isCorrect ? 'var(--success)' : 'rgba(255,255,255,0.15)'};
             color:${isCorrect ? '#86efac' : '#94a3b8'};font-weight:800;font-size:12px;">${letter}</span>
-          <span style="color:${isCorrect ? '#d1fae5' : '#94a3b8'};font-size:14px;line-height:1.6;${isCorrect ? 'font-weight:600;' : ''}">${escapeHtml(opt.text)}</span>
+          <span style="color:${isCorrect ? '#d1fae5' : '#94a3b8'};font-size:14px;line-height:1.6;${isCorrect ? 'font-weight:600;' : ''}">${optionTextHtml(opt.text)}</span>
           ${isCorrect ? '<span style="margin-left:auto;color:var(--success);flex-shrink:0">✓</span>' : ''}
         </div>`;
     }).join('');
@@ -11034,7 +11034,7 @@ function renderQuestion() {
 
     const textSpan = document.createElement('span');
     textSpan.className = 'option-text';
-    textSpan.textContent = option.text; // Language-specific text
+    textSpan.innerHTML = optionTextHtml(option.text); // Language-specific text
 
     div.appendChild(input);
     div.appendChild(letterSpan);
@@ -11449,7 +11449,7 @@ function sataPointsHtml(score, missedItems, credit) {
   const missedHtml = missedItems.length
     ? `<div class="sata-missed">
          <div class="sata-missed-title">${hy ? 'Բաց թողնված ճիշտ պատասխաններ' : 'Missed correct answers'} (${missedItems.length})</div>
-         ${missedItems.map(m => `<div class="sata-missed-item"><b>${escapeHtml(m.letter)}</b><span>${escapeHtml(m.text)}</span></div>`).join('')}
+         ${missedItems.map(m => `<div class="sata-missed-item"><b>${escapeHtml(m.letter)}</b><span>${optionTextHtml(m.text)}</span></div>`).join('')}
        </div>`
     : `<div class="sata-missed-none">✓ ${hy ? 'Դուք ընտրել եք բոլոր ճիշտ պատասխանները։' : 'You selected every correct answer.'}</div>`;
   return `
@@ -11574,7 +11574,7 @@ function rationaleRowsHtml(rationaleText) {
           <span class="fb-opt-verdict">${item.correct ? (hy ? '✓ Ճիշտ' : '✓ Correct') : (hy ? '✗ Սխալ' : '✗ Incorrect')}</span>
           ${r.input && r.input.checked ? `<span class="fb-opt-mine">${hy ? 'Քո պատասխանը' : 'Your answer'}</span>` : ''}
         </div>
-        <div class="fb-opt-choice">${escapeHtml(r.text.trim())}</div>
+        <div class="fb-opt-choice">${optionTextHtml(r.text.trim())}</div>
         <div class="fb-opt-why">${escapeHtml(item.text)}</div>
       </div>`;
   }).join('');
@@ -11842,7 +11842,7 @@ function openAskTeacher() {
   if (!q || q.isDisclaimer) { showToast('Open a question first', 'info'); return; }
   INBOX.askQuestion = q;
   const snap = inboxQuestionSnapshot(q);
-  document.getElementById('askTeacherQuote').textContent = snap.question_text;
+  document.getElementById('askTeacherQuote').innerHTML = questionTextHtml(snap.question_text);
   const ta = document.getElementById('askTeacherText');
   ta.value = '';
   document.getElementById('askTeacherSend').disabled = false;
@@ -11957,7 +11957,7 @@ function inboxQuestionHtml(r) {
   return `
     ${r.topic_name ? `<div class="ti-meta"><span>${escapeHtml(cleanTopicLabel(r.topic_name))}</span></div>` : ''}
     <div class="ti-stem">${stemHtml(r.question_text || '(question text unavailable)')}</div>
-    ${opts.map(o => `<div class="ti-opt${o.correct ? ' ti-correct' : ''}">${escapeHtml(o.text)}${o.correct ? ' &nbsp;✓' : ''}</div>`).join('')}`;
+    ${opts.map(o => `<div class="ti-opt${o.correct ? ' ti-correct' : ''}">${optionTextHtml(o.text)}${o.correct ? ' &nbsp;✓' : ''}</div>`).join('')}`;
 }
 
 async function openTeacherInbox(mode) {
@@ -14325,7 +14325,7 @@ function showReview() {
       
       html += `<div class="${className}">
         <span class="review-option-letter">${String.fromCharCode(65 + optIndex)}</span>
-        <span class="review-option-text">${escapeHtml(opt.text)}</span>
+        <span class="review-option-text">${optionTextHtml(opt.text)}</span>
         ${tag ? `<span class="review-option-tag">${tag}</span>` : ''}
       </div>`;
     });
@@ -15735,6 +15735,140 @@ function escapeHtml(str) {
     .replace(/'/g,'&#39;');
 }
 
+// Expand recognized clinical units for display only; question data and answer IDs stay unchanged.
+const MEASUREMENT_UNIT_NAMES = {
+  'mEq': 'milliequivalents', 'Eq': 'equivalents',
+  'mmol': 'millimoles', 'mol': 'moles', 'mOsm': 'milliosmoles',
+  'mcg': 'micrograms', 'µg': 'micrograms', 'μg': 'micrograms',
+  'mg': 'milligrams', 'g': 'grams', 'kg': 'kilograms',
+  'ng': 'nanograms', 'pg': 'picograms',
+  'mL': 'milliliters', 'ml': 'milliliters', 'dL': 'deciliters', 'L': 'liters', 'fL': 'femtoliters',
+  'µL': 'microliters', 'μL': 'microliters', 'uL': 'microliters',
+  'mmHg': 'millimeters of mercury', 'mm Hg': 'millimeters of mercury',
+  'cmH2O': 'centimeters of water', 'cm H2O': 'centimeters of water',
+  'bpm': 'beats per minute', 'IU': 'international units', 'mIU': 'milli-international units',
+  'units': 'units', 'unit': 'unit', 'U': 'units', 'gtt': 'drops',
+  'beats': 'beats', 'breaths': 'breaths', 'cells': 'cells', 'million': 'million',
+  'ms': 'milliseconds', 'msec': 'milliseconds', 'sec': 'seconds', 'secs': 'seconds',
+  'min': 'minutes', 'mins': 'minutes', 'hr': 'hours', 'hrs': 'hours',
+  'mA': 'milliamperes', 'kPa': 'kilopascals', 'J': 'joules', '/min': 'per minute',
+  'mm': 'millimeters', 'cm': 'centimeters', 'm': 'meters',
+  'm²': 'square meters', 'm2': 'square meters',
+  'lb': 'pounds', 'lbs': 'pounds', 'oz': 'ounces',
+  '°C': 'degrees Celsius', '° C': 'degrees Celsius', 'C': 'degrees Celsius',
+  '°F': 'degrees Fahrenheit', '° F': 'degrees Fahrenheit', 'F': 'degrees Fahrenheit',
+  '%': 'percent'
+};
+const MEASUREMENT_DENOMINATOR_NAMES = {
+  'mEq': 'milliequivalent', 'Eq': 'equivalent', 'mmol': 'millimole', 'mol': 'mole', 'mOsm': 'milliosmole',
+  'mcg': 'microgram', 'µg': 'microgram', 'μg': 'microgram',
+  'mg': 'milligram', 'g': 'gram', 'kg': 'kilogram', 'ng': 'nanogram', 'pg': 'picogram',
+  'mL': 'milliliter', 'ml': 'milliliter', 'dL': 'deciliter', 'L': 'liter', 'fL': 'femtoliter',
+  'µL': 'microliter', 'μL': 'microliter', 'uL': 'microliter',
+  'mm': 'millimeter', 'cm': 'centimeter', 'm': 'meter',
+  'm²': 'square meter', 'm2': 'square meter', 'mm³': 'cubic millimeter', 'mm3': 'cubic millimeter',
+  'lb': 'pound', 'lbs': 'pound', 'oz': 'ounce',
+  'unit': 'unit', 'units': 'unit', 'beat': 'beat', '%': 'percent',
+  'min': 'minute', 'mins': 'minute', 'minute': 'minute', 'hr': 'hour', 'hrs': 'hour', 'h': 'hour',
+  'hour': 'hour', 'day': 'day', 'dose': 'dose', 'sec': 'second', 'secs': 'second', 's': 'second'
+};
+const measurementPattern = names => Object.keys(names).sort((a, b) => b.length - a.length)
+  .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+const MEASUREMENT_RE = new RegExp(
+  '(^|[^\\p{L}_/])(' + measurementPattern(MEASUREMENT_UNIT_NAMES) + ')' +
+  '((?:\\s*\\/\\s*(?:\\d+(?:\\.\\d+)?\\s*(?:m²|m2|mL|ml|dL|L|kg|g)|' + measurementPattern(MEASUREMENT_DENOMINATOR_NAMES) + '))*)' +
+  '(?![\\p{L}\\p{N}_/])', 'gu'
+);
+const MEASUREMENT_WITH_NAME_RE = new RegExp(MEASUREMENT_RE.source + '\\s*\\(([^()]*)\\)', 'gu');
+
+function measurementFullName(unit, denominators) {
+  return [MEASUREMENT_UNIT_NAMES[unit], ...denominators.split('/').slice(1)
+    .map(part => {
+      const quantity = part.trim().match(/^(\d+(?:\.\d+)?)\s*(m²|m2|mL|ml|dL|L|kg|g)$/);
+      if (!quantity) return MEASUREMENT_DENOMINATOR_NAMES[part.trim()];
+      return quantity[1] + ' ' + (Number(quantity[1]) === 1
+        ? MEASUREMENT_DENOMINATOR_NAMES[quantity[2]] : MEASUREMENT_UNIT_NAMES[quantity[2]]);
+    })].join(' per ');
+}
+
+function normalizeMeasurementName(name) {
+  return name.toLowerCase().replace(/s\b/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function formatMeasurementUnits(value) {
+  const text = String(value == null ? '' : value);
+  return text.replace(MEASUREMENT_RE, (match, prefix, unit, denominators, offset) => {
+    const before = text.slice(0, offset) + prefix;
+    if (!denominators && /^(?:units?|beats|breaths|cells|million)$/.test(unit)) return match;
+    if (!denominators && /^(?:g|L|m|U|J|ms|msec|secs?|mins?|hrs?|mA|\/min|%)$/.test(unit) && !/\d\s*$/.test(before)) return match;
+    if (/^[CF]$/.test(unit) && !/\b(?:temp(?:erature)?|fever|febrile)\b(?:[^.!?;\n]|\.(?=\d)){0,100}\d(?:\.\d+)?\s*$/i.test(before)) return match;
+    const fullName = measurementFullName(unit, denominators);
+    const existing = text.slice(offset + match.length).match(/^\s*\(([^)]*)\)/);
+    if (existing && normalizeMeasurementName(existing[1]).startsWith(normalizeMeasurementName(fullName))) return match;
+    return match + ' (' + fullName + ')';
+  });
+}
+
+function stripOptionMeasurementNames(value) {
+  return String(value == null ? '' : value).replace(MEASUREMENT_WITH_NAME_RE,
+    (match, prefix, unit, denominators, name) =>
+      normalizeMeasurementName(name) === normalizeMeasurementName(measurementFullName(unit, denominators))
+        ? prefix + unit + denominators : match);
+}
+
+// Wrap matched parentheses without changing text offsets or existing stem markup.
+function italicizeParenthesesHtml(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const text = template.content.textContent;
+  const stack = [], ranges = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') stack.push(i);
+    else if (text[i] === ')' && stack.length) ranges.push([stack.pop(), i + 1]);
+  }
+  if (!ranges.length) return html;
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  ranges.forEach(([start, end]) => {
+    const last = merged[merged.length - 1];
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  });
+
+  const nodes = [];
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let offset = 0;
+  nodes.forEach(node => {
+    const value = node.nodeValue;
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    merged.forEach(([start, end]) => {
+      const from = Math.max(0, start - offset);
+      const to = Math.min(value.length, end - offset);
+      if (from >= to) return;
+      fragment.append(document.createTextNode(value.slice(cursor, from)));
+      const em = document.createElement('em');
+      em.textContent = value.slice(from, to);
+      fragment.append(em);
+      cursor = to;
+    });
+    offset += value.length;
+    if (!cursor) return;
+    fragment.append(document.createTextNode(value.slice(cursor)));
+    node.replaceWith(fragment);
+  });
+  return template.innerHTML;
+}
+
+function questionTextHtml(text) {
+  return italicizeParenthesesHtml(escapeHtml(formatMeasurementUnits(text)));
+}
+
+function optionTextHtml(text) {
+  return italicizeParenthesesHtml(escapeHtml(stripOptionMeasurementNames(text)));
+}
+
 // The NCLEX keywords in the question being asked are shown in bold capitals: BEST, FIRST, NEXT, MOST,
 // IMMEDIATELY, NOT, EXCEPT and FURTHER TEACHING. Only the sentence that asks the question is touched
 // (not the client scenario), and "first" is skipped where it is not a sequence word ("first-line", "first trimester",
@@ -15765,15 +15899,14 @@ function formatVitalTimelines(html) {
   });
 }
 
-// Escaped question stem with "Select all that apply" (with or without its parentheses/period) in gold and the
-// important words in bold. The visible text is unchanged, so highlighter offsets and selection keep working.
+// Escaped question stem with "Select all that apply" in gold and important words in bold.
 function stemHtml(text) {
-  const escaped = escapeHtml(text);
+  const escaped = escapeHtml(formatMeasurementUnits(text));
   const m = escaped.match(/\(\s*select all that apply\s*\)|select all that apply\.?/i);
-  if (!m) return formatVitalTimelines(emphasizeStemText(escaped));
-  return formatVitalTimelines(emphasizeStemText(escaped.slice(0, m.index))
+  if (!m) return italicizeParenthesesHtml(formatVitalTimelines(emphasizeStemText(escaped)));
+  return italicizeParenthesesHtml(formatVitalTimelines(emphasizeStemText(escaped.slice(0, m.index))
     + '<span class="sata-hint">' + m[0] + '</span>'
-    + emphasizeStemText(escaped.slice(m.index + m[0].length)));
+    + emphasizeStemText(escaped.slice(m.index + m[0].length))));
 }
 
 // ============================================

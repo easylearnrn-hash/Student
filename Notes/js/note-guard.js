@@ -9,6 +9,7 @@
  */
 (function () {
   function removeGuard() {
+    if (!document.body) return;
     var guard = document.getElementById('acnhs-guard-hide');
     if (guard) guard.parentNode.removeChild(guard);
     /* Belt-and-suspenders: force body visible regardless */
@@ -17,8 +18,8 @@
     document.body.style.setProperty('opacity', '1', 'important');
   }
 
-  /* Run immediately (normal path — script loaded at end of <body>) */
-  removeGuard();
+  if (document.body) removeGuard();
+  else document.addEventListener('DOMContentLoaded', removeGuard, { once: true });
 
   /* Safety-net: also fire after a short delay in case the DOM wasn't
      fully ready or a race condition left the guard style in place */
@@ -86,7 +87,7 @@ window.addEventListener('load', function () {
   }
 
   var BLOCK_SEL = 'li,p,tr,table,ul,ol,div,h1,h2,h3,h4,h5,h6,dd,dt,blockquote';
-  var SKIP_SEL = 'script,style,noscript,nav,header,footer,.note-header,.note-back,.acnhs-focus-banner,[class^="med-abbr"]';
+  var SKIP_SEL = 'script,style,noscript,nav,header,footer,.note-header,.note-back,.acnhs-doc-hero,.acnhs-focus-banner,[class^="med-abbr"]';
 
   // True when the element sits inside page chrome (navigation, header, tooltips...). Stops at <body>,
   // because injected scripts add classes to <body> itself.
