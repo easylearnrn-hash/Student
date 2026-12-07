@@ -72,6 +72,7 @@ QUICK START GUIDE:
 <!-- Supabase Client -->
 <script src="js/supabase.min.js"></script>
 <script src="js/supabase-config.js"></script>
+<script src="js/ngn-engine.js"></script>
 <script src="js/acnhs-logo-v4.js"></script>
 
 <style>
@@ -1431,6 +1432,9 @@ body[data-zoom="large"] .question-type-badge {
   box-shadow: 0 0 4px rgba(245,158,11,0.6);
 }
 
+/* A case-study step stays locked until the step before it is answered */
+.question-num.ngn-locked-step { opacity: 0.4; cursor: not-allowed; }
+#ngnCheckBtn:disabled { opacity: 0.45; cursor: not-allowed; }
 .question-num.current {
   background: linear-gradient(135deg, var(--gold-primary), var(--gold-light));
   color: var(--navy-primary);
@@ -1550,6 +1554,9 @@ html.focus-box .question-panel { height: calc(100vh - 112px); min-height: 360px;
 #answerFeedback .fb-opt { padding: 10px 12px; border-radius: 10px; background: rgba(2,6,23,0.30); border: 1px solid rgba(148,163,184,0.22); border-left: 4px solid #64748b; }
 #answerFeedback .fb-opt.is-correct { border-left-color: #34d399; background: rgba(16,185,129,0.10); }
 #answerFeedback .fb-opt.is-incorrect { border-left-color: #f87171; }
+#answerFeedback .fb-opt.is-missed { border-left-color: #f59e0b; background: rgba(245,158,11,0.10); }
+#answerFeedback .fb-opt.is-missed .fb-opt-letter { background: #f59e0b; color: #451a03; }
+#answerFeedback .fb-opt.is-missed .fb-opt-verdict { color: #fcd34d; }
 #answerFeedback .fb-opt-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; font-weight: 800; }
 #answerFeedback .fb-opt-letter { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: rgba(148,163,184,0.22); color: #f1f5f9; font-size: 12px; font-weight: 800; flex-shrink: 0; }
 #answerFeedback .fb-opt.is-correct .fb-opt-letter { background: #10b981; color: #052e16; }
@@ -1578,6 +1585,9 @@ html.focus-box .question-panel { height: calc(100vh - 112px); min-height: 360px;
 body.invert-read #answerFeedback .fb-opt { background: rgba(255,255,255,0.75); border-color: rgba(100,116,139,0.35); }
 body.invert-read #answerFeedback .fb-opt.is-correct { border-left-color: #15803d; background: rgba(255,255,255,0.85); }
 body.invert-read #answerFeedback .fb-opt.is-incorrect { border-left-color: #b91c1c; }
+body.invert-read #answerFeedback .fb-opt.is-missed { border-left-color: #b45309; background: rgba(254,243,199,0.85); }
+body.invert-read #answerFeedback .fb-opt.is-missed .fb-opt-letter { background: #b45309; color: #ffffff; }
+body.invert-read #answerFeedback .fb-opt.is-missed .fb-opt-verdict { color: #78350f; }
 body.invert-read #answerFeedback .fb-opt-letter { background: #e2e8f0; color: #0f172a; }
 body.invert-read #answerFeedback .fb-opt.is-correct .fb-opt-letter { background: #15803d; color: #ffffff; }
 body.invert-read #answerFeedback .fb-opt.is-incorrect .fb-opt-letter { background: #b91c1c; color: #ffffff; }
@@ -1591,6 +1601,8 @@ body.invert-read #answerFeedback .fb-key b { color: #78350f; }
 body.invert-read #answerFeedback .fb-rationale-title { color: #0f172a; }
 body.invert-read #answerFeedback[data-fb="correct"] { background: #dcfce7 !important; border-color: #15803d !important; color: #14532d !important; }
 body.invert-read #answerFeedback[data-fb="wrong"]   { background: #fee2e2 !important; border-color: #b91c1c !important; color: #450a0a !important; }
+body.invert-read #answerFeedback[data-fb="partial"] { background: #fef3c7 !important; border-color: #b45309 !important; color: #451a03 !important; }
+body.invert-read #answerFeedback[data-fb="partial"] .fb-title { color: #78350f !important; }
 body.invert-read #answerFeedback[data-fb="correct"] .fb-title { color: #14532d !important; }
 body.invert-read #answerFeedback[data-fb="wrong"]   .fb-title { color: #7f1d1d !important; }
 body.invert-read #answerFeedback[data-fb="correct"] .fb-text  { color: #052e16 !important; }
@@ -5351,6 +5363,9 @@ body.invert-read .end-test-btn.confirming { background: #fef3c7; border-color: #
 
       <!-- Scrollable middle: stem + options + feedback -->
       <div class="question-panel-scrollable">
+      <!-- NGN only: unfolding case-study banner and electronic health record shown above the question -->
+      <div class="ngn-step-banner ngn-scope" id="ngnCaseBanner" style="display:none"></div>
+      <div id="ngnEhrHost" style="display:none"></div>
       <div class="question-stem" id="questionStem">Loading question...</div>
 
       <!-- Hints revealed so far for this question -->
@@ -5618,6 +5633,16 @@ body.invert-read .end-test-btn.confirming { background: #fef3c7; border-color: #
           <button type="button" class="setup-seg" data-type="missed" onclick="setSetupQuestionType('missed')">Missed before</button>
         </div>
         <div class="setup-timer-hint" id="setupQuestionTypeHint">Single-answer and select-all-that-apply questions together.</div>
+      </div>
+
+      <div class="setup-timer-block">
+        <div class="setup-field-label">Question format</div>
+        <div class="setup-segment" id="setupQuestionFormat" role="group" aria-label="Question format">
+          <button type="button" class="setup-seg" data-format="ngn" title="Next Generation NCLEX questions only" onclick="setSetupQuestionFormat('ngn')">NGN Only</button>
+          <button type="button" class="setup-seg" data-format="no_ngn" title="Traditional questions only" onclick="setSetupQuestionFormat('no_ngn')">No NGN</button>
+          <button type="button" class="setup-seg active" data-format="mixed" title="Traditional and NGN questions together" onclick="setSetupQuestionFormat('mixed')">Mixed</button>
+        </div>
+        <div class="setup-timer-hint" id="setupQuestionFormatHint">Traditional and Next Generation NCLEX (NGN) questions together.</div>
       </div>
 
       <div class="setup-timer-block">
@@ -6780,11 +6805,12 @@ function showTeacherAnswerPanel() {
     document.body.appendChild(teacherPanel);
   }
   
-  // Get correct option texts
-  const correctOptions = question.options.filter(opt => 
+  // Get correct option texts (NGN: the whole answer key)
+  const ngnQ = isNgnQuestion(question);
+  const correctOptions = ngnQ ? [1, 2] : question.options.filter(opt => 
     question.correct.map(String).includes(String(opt.id))
   );
-  const correctTexts = correctOptions.map(opt => optionTextHtml(opt.text)).join(', ');
+  const correctTexts = ngnQ ? NGN.correctAnswerHtml(question.ngn) : correctOptions.map(opt => optionTextHtml(opt.text)).join(', ');
   
   teacherPanel.innerHTML = `
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid rgba(201,168,76,0.25);">
@@ -6916,6 +6942,22 @@ function revealAllAnswers() {
         </div>`;
     }).join('');
 
+    if (isNgnQuestion(q)) {
+      return `
+      <div data-q-index="${idx}" style="background:linear-gradient(145deg,#1e293b,#151f2e);border:1px solid rgba(201,168,76,0.18);border-radius:14px;padding:24px;margin-bottom:20px;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+          <span style="background:rgba(201,168,76,0.18);border:1.5px solid rgba(201,168,76,0.4);color:var(--gold-primary);font-weight:900;font-size:15px;padding:5px 14px;border-radius:20px;flex-shrink:0;">${idx + 1}</span>
+          <span style="background:rgba(99,102,241,0.15);border:1px solid rgba(99,102,241,0.4);color:#a5b4fc;font-size:11px;padding:3px 9px;border-radius:12px;">NGN · ${escapeHtml(NGN.typeLabel(q.ngn))}${q.caseId ? ' · case step ' + q.caseStep + ' of 6' : ''} · ${escapeHtml(NGN.methodLabel(q.ngn))} · ${NGN.maxPoints(q.ngn)} pt${NGN.maxPoints(q.ngn) === 1 ? '' : 's'}</span>
+          <span style="margin-left:auto;display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" onclick="revealAllStep(this,-1)" aria-label="Previous question" style="width:26px;height:26px;border-radius:7px;background:rgba(255,255,255,0.05);border:1px solid rgba(201,168,76,0.25);color:#c9a84c;padding:0;">▲</button><button type="button" onclick="revealAllStep(this,1)" aria-label="Next question" style="width:26px;height:26px;border-radius:7px;background:rgba(255,255,255,0.05);border:1px solid rgba(201,168,76,0.25);color:#c9a84c;padding:0;">▼</button></span>
+        </div>
+        ${q.caseId ? `<div style="color:#c9a84c;font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px;">${escapeHtml((q.ngn.case && q.ngn.case.title) || 'Unfolding case study')} · ${escapeHtml(NGN.CASE_STEPS[q.caseStep - 1] || '')}</div>` : ''}
+        <div data-ngn-ra-ehr="${idx}"></div>
+        <div style="color:#f1f5f9;font-size:15px;font-weight:500;line-height:1.65;margin-bottom:16px;">${stemHtml(q.stem || '')}</div>
+        <div style="color:#6ee7b7;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;margin-bottom:8px;">Correct answer shown in place</div>
+        <div data-ngn-ra-widget="${idx}"></div>
+        <div data-ngn-ra-review="${idx}"></div>
+      </div>`;
+    }
     return `
       <div data-q-index="${idx}" style="background:linear-gradient(145deg,#1e293b,#151f2e);border:1px solid rgba(201,168,76,0.18);border-radius:14px;padding:24px;margin-bottom:20px;">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
@@ -7000,6 +7042,22 @@ function revealAllAnswers() {
   `;
 
   document.body.appendChild(modal);
+
+  // NGN questions: the real health record and answer area (locked, filled with the correct answers) plus the rationale
+  testState.questions.forEach((q, idx) => {
+    if (!isNgnQuestion(q)) return;
+    const ehrHost = modal.querySelector(`[data-ngn-ra-ehr="${idx}"]`);
+    const widgetHost = modal.querySelector(`[data-ngn-ra-widget="${idx}"]`);
+    const reviewHost = modal.querySelector(`[data-ngn-ra-review="${idx}"]`);
+    try {
+      if (ehrHost) { ehrHost.className = ''; NGN.mountEhr(ehrHost, q.ngn, { key: 'ra' + q.id }); }
+      if (widgetHost) NGN.mount(widgetHost, q.ngn, { seed: String(q.id), answer: NGN.answerKey(q.ngn), locked: true });
+      if (reviewHost) reviewHost.appendChild(NGN.reviewNode(q.ngn, NGN.answerKey(q.ngn), { keyOnly: true }));
+    } catch (e) {
+      console.error('[reveal all] NGN question failed to render', q.id, e);
+      if (reviewHost) reviewHost.textContent = 'This question could not be displayed.';
+    }
+  });
 
   // Click outside (on backdrop) to close
   modal.addEventListener('click', (e) => {
@@ -7157,6 +7215,7 @@ const TEST_CONFIG = {
   testId: null, // Will be loaded from Supabase or URL parameter
   categoryFilter: null, // Optional: filter questions by category
   questionType: 'mixed',  // 'mixed' = every question; 'sata' = only "Select all that apply"; 'missed' = ones the student got wrong before
+  questionFormat: 'mixed', // 'mixed' = traditional + NGN; 'ngn' = Next Generation NCLEX only; 'no_ngn' = traditional only
   selectedTopicIds: [],   // Topic UUIDs chosen by the user
   selectedTopicNames: [], // Human-readable names — persisted so title works after resume
   selectedGroups: [],     // [{ subject, topics: [names] }] — shown in the title dropdown
@@ -7386,6 +7445,10 @@ function allocateAcrossTopics(candidates, current, count) {
 // Returns the parsed questions (possibly none when the topics are used up) or throws if unavailable.
 async function fetchQuestionBatch(ctx, count) {
   if (!db && !initializeSupabase()) throw new Error('db_unavailable');
+  await ngnProbe();
+  // The fast candidate lookup does not know about question formats or linked case studies, so once NGN questions
+  // exist the extra questions come from the format-aware loader.
+  if (NGN_DB.ready) return legacyPickQuestions(ctx, count);
   // The fast server-side candidate lookup cannot filter by question type, so select-all-that-apply and
   // missed-before tests draw their extra questions from the (type-filtered) pool instead.
   if (TEST_CONFIG.questionType === 'sata' || TEST_CONFIG.questionType === 'missed') return legacyPickQuestions(ctx, count);
@@ -7397,7 +7460,7 @@ async function fetchQuestionBatch(ctx, count) {
   const pickIds = allocateAcrossTopics(data && data.candidates, data && data.current, count);
   if (!pickIds.length) return [];
   const { data: rows, error: rowsError } = await withTimeout(
-    db.from('test_questions').select(QUESTION_COLUMNS).in('id', pickIds).eq('is_active', true),
+    db.from('test_questions').select(questionColumns()).in('id', pickIds).eq('is_active', true),
     12000, 'Loading questions timed out');
   if (rowsError) throw rowsError;
   const byId = new Map((rows || []).map(r => [Number(r.id), r]));
@@ -7407,6 +7470,9 @@ async function fetchQuestionBatch(ctx, count) {
 // Safety net (offline function, legacy tests without topics): the original, slower approach
 async function legacyPickQuestions(ctx, count) {
   const existing = new Set(ctx.existingIds.map(String));
+  if (NGN_DB.ready && ctx.topicIds) {
+    return loadQuestions(TEST_CONFIG.testId, TEST_CONFIG.categoryFilter, count, ctx.topicIds, { rotate: true, excludeIds: existing });
+  }
   const pool = await loadQuestions(TEST_CONFIG.testId, TEST_CONFIG.categoryFilter, null, ctx.topicIds, { rotate: true });
   const available = pool.filter(q => !existing.has(String(q.id)));
   if (!ctx.topicIds) return available.slice(0, count);
@@ -7732,7 +7798,27 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pagehide', () => { rotationFlush(); });
 setTimeout(rotationFlush, 4000); // send anything a previous visit could not
 
-const QUESTION_COLUMNS = 'id, test_id, question_stem, question_stem_hy, options, options_hy, correct_answer, is_multiple_choice, rationale, rationale_hy, category, display_order, points, is_active, topic_id';
+const QUESTION_COLUMNS_BASE = 'id, test_id, question_stem, question_stem_hy, options, options_hy, correct_answer, is_multiple_choice, rationale, rationale_hy, category, display_order, points, is_active, topic_id';
+
+// Next Generation NCLEX (NGN) columns exist only after NGN-SCHEMA.sql has been run. Until then (or if the check
+// fails) every query keeps using the original columns, so the page keeps working exactly as before.
+const NGN_COLUMNS = 'question_format, ngn_type, ngn_data, case_study_id, case_step, scoring_method';
+const NGN_DB = { ready: null, probe: null };
+function ngnProbe() {
+  if (NGN_DB.ready !== null) return Promise.resolve(NGN_DB.ready);
+  if (NGN_DB.probe) return NGN_DB.probe;
+  NGN_DB.probe = (async () => {
+    try {
+      if (!db && !initializeSupabase()) return false;
+      const { error } = await withTimeout(db.from('test_questions').select('question_format').limit(1), 8000, 'NGN check timed out');
+      NGN_DB.ready = !error && typeof NGN !== 'undefined';
+    } catch (e) { NGN_DB.ready = false; }
+    NGN_DB.probe = null;
+    return NGN_DB.ready;
+  })();
+  return NGN_DB.probe;
+}
+function questionColumns() { return NGN_DB.ready ? QUESTION_COLUMNS_BASE + ', ' + NGN_COLUMNS : QUESTION_COLUMNS_BASE; }
 
 // One question row from the database -> the object the test runs on
 // correct_answer is a JSON array string, an array, or a single id; a malformed value must not break loading the whole test
@@ -7766,10 +7852,11 @@ async function loadMissedQuestions(force) {
     .limit(100);
   if (error) throw error;
 
-  const latest = new Map(); // question id -> Set of answer ids the student chose last time
+  const latest = new Map(); // question id -> Set of answer ids the student chose last time (NGN: { ngnFull } full credit or not)
   (history || []).forEach(row => {
     (Array.isArray(row.answered_snapshot) ? row.answered_snapshot : []).forEach(entry => {
       if (!entry || entry.id == null || latest.has(entry.id)) return;
+      if (entry.ngn_max != null) { latest.set(entry.id, { ngnFull: Number(entry.ngn_points) >= Number(entry.ngn_max) }); return; }
       latest.set(entry.id, new Set((entry.answers || []).map(a => String(a && a.id))));
     });
   });
@@ -7787,8 +7874,9 @@ async function loadMissedQuestions(force) {
   }))).flat();
   keyRows.forEach(k => {
     if (!k.is_active || !k.topic_id) return;
-    const correct = new Set(parseCorrectAnswer(k.correct_answer).map(String));
     const chosen = latest.get(k.id);
+    if (chosen && !(chosen instanceof Set)) { if (!chosen.ngnFull) map.set(k.id, k.topic_id); return; } // NGN: missed unless full credit
+    const correct = new Set(parseCorrectAnswer(k.correct_answer).map(String));
     const right = chosen && correct.size === chosen.size && [...correct].every(id => chosen.has(id));
     if (!right) map.set(k.id, k.topic_id);
   });
@@ -7804,7 +7892,33 @@ async function getMissedIdsForTopics(topicIds) {
   return [...map].filter(([, topicId]) => wanted.has(topicId)).map(([id]) => id);
 }
 
+// NGN row -> definition object (jsonb arrives parsed; a string is parsed defensively). null for a traditional question.
+function parseNgnData(q) {
+  if (!q || q.question_format !== 'ngn' || !q.ngn_data) return null;
+  let d = q.ngn_data;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { return null; } }
+  return d && typeof d === 'object' ? d : null;
+}
+
 function parseQuestionRow(q) {
+  const ngn = parseNgnData(q);
+  if (ngn && typeof NGN !== 'undefined') {
+    return {
+      id: q.id,
+      topic_id: q.topic_id || null,
+      stem: q.question_stem,
+      stem_hy: null, options: [], options_hy: null, correct: [], multi: false,
+      rationale: q.rationale || '',
+      rationale_hy: null,
+      category: q.category,
+      points: NGN.maxPoints(ngn) || 1,
+      displayOrder: q.display_order,
+      ngn: ngn,
+      ngnType: q.ngn_type || ngn.type,
+      caseId: q.case_study_id || null,
+      caseStep: q.case_step || null
+    };
+  }
   return {
     id: q.id,
     topic_id: q.topic_id || null,
@@ -7822,9 +7936,35 @@ function parseQuestionRow(q) {
   };
 }
 
+// Linked sets: the six steps of an unfolding case study stay together and in step order; every other question is its own set.
+// Works on database rows (case_study_id / case_step) and on parsed questions (caseId / caseStep).
+function buildQuestionUnits(rows) {
+  const units = [], byCase = new Map();
+  rows.forEach(q => {
+    const cid = q.case_study_id || q.caseId || null;
+    if (!cid) { units.push([q]); return; }
+    let u = byCase.get(cid);
+    if (!u) { u = []; byCase.set(cid, u); units.push(u); }
+    u.push(q);
+  });
+  units.forEach(u => { if (u.length > 1) u.sort((a, b) => (a.case_step || a.caseStep || 0) - (b.case_step || b.caseStep || 0)); });
+  return units;
+}
+
+// Shuffles whole sets so a case study is never split or reordered
+function shuffleQuestionUnits(questions, seed) {
+  return shuffleArray(buildQuestionUnits(questions), seed).flat();
+}
+
 async function loadQuestions(testId, categoryFilter = null, questionCount = null, topicIds = null, options = {}) {
   try {
     setLoadingStatus('Querying question bank...');
+    await ngnProbe();
+    // 'mixed' (default), 'ngn' (Next Generation NCLEX only) or 'no_ngn' (traditional only). Resuming a saved test passes
+    // 'mixed' so its saved questions are never filtered out.
+    const qFormat = (options && options.questionFormat) || TEST_CONFIG.questionFormat || 'mixed';
+    if (qFormat === 'ngn' && !NGN_DB.ready) throw new Error('Next Generation NCLEX questions are not installed yet. Choose Mixed or No NGN.');
+    const excludeIds = options && options.excludeIds instanceof Set ? options.excludeIds : null;
     // When topic IDs are provided (multi-subject system), skip the test_id filter —
     // questions from different subjects have different test_ids (e.g. endocrine = 0004,
     // fundamentals = 0001) and the topic_id already uniquely identifies the questions.
@@ -7838,6 +7978,7 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
     // A test that uses only part of the pool first reads just id/topic/order of every candidate,
     // picks the questions, and then downloads the text of the chosen ones only.
     const lean = useTopicSystem && questionCount > 0;
+    const leanColumns = NGN_DB.ready ? 'id, topic_id, display_order, question_format, case_study_id, case_step' : 'id, topic_id, display_order';
     // 'mixed' (default), 'sata' (select all that apply only) or 'missed' (questions this student got wrong
     // before). Resuming a saved test passes 'mixed' so its saved questions are never filtered out.
     const qType = (options && options.questionType) || TEST_CONFIG.questionType;
@@ -7849,7 +7990,7 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
       missedChunks = [];
       for (let i = 0; i < missedIds.length; i += 200) missedChunks.push(missedIds.slice(i, i + 200));
     }
-    const buildQuery = (columns = QUESTION_COLUMNS, idChunk = null) => {
+    const buildQuery = (columns = questionColumns(), idChunk = null) => {
       let query = db
         .from('test_questions')
         .select(columns)
@@ -7857,8 +7998,12 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
         .order('display_order', { ascending: true })
         .order('id', { ascending: true });
 
-      // Select-all-that-apply only: every such question has is_multiple_choice = true
-      if (qType === 'sata') query = query.eq('is_multiple_choice', true);
+      // Select-all-that-apply only: traditional ones have is_multiple_choice = true, NGN ones are of type 'sata'
+      if (qType === 'sata') query = NGN_DB.ready ? query.or('is_multiple_choice.eq.true,ngn_type.eq.sata') : query.eq('is_multiple_choice', true);
+      if (NGN_DB.ready) {
+        if (qFormat === 'ngn') query = query.eq('question_format', 'ngn');
+        else if (qFormat === 'no_ngn') query = query.eq('question_format', 'standard');
+      }
       if (idChunk) query = query.in('id', idChunk);
 
       if (useTopicSystem) {
@@ -7881,20 +8026,25 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
     // drop questions whenever a selection spans more than 1000.
     let leanRows = lean;
     let questions = await withTimeout(
-      fetchPool(lean ? 'id, topic_id, display_order' : QUESTION_COLUMNS),
+      fetchPool(lean ? leanColumns : questionColumns()),
       20000,
       'Loading questions timed out'
     );
     // Everything is used anyway, so there is nothing to choose: load the full rows in one go
     if (leanRows && questions.length <= questionCount) {
       leanRows = false;
-      questions = await withTimeout(fetchPool(QUESTION_COLUMNS), 20000, 'Loading questions timed out');
+      questions = await withTimeout(fetchPool(questionColumns()), 20000, 'Loading questions timed out');
     }
     
+    if (excludeIds && questions) questions = questions.filter(q => !excludeIds.has(String(q.id)));
+    if (excludeIds && (!questions || !questions.length)) return []; // adding more questions: the topics are simply used up
+
     if (!questions || questions.length === 0) {
-      throw new Error(qType === 'sata'
-        ? 'No select-all-that-apply questions found for the selected topics'
-        : 'No questions found for the selected topics');
+      throw new Error(qFormat === 'ngn'
+        ? 'No Next Generation NCLEX questions found for the selected topics'
+        : qType === 'sata'
+          ? 'No select-all-that-apply questions found for the selected topics'
+          : 'No questions found for the selected topics');
     }
     
     try {
@@ -7946,6 +8096,9 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
       if (lastShown) {
         rotationSort(questions, lastShown);
         console.log(`[rotation] ${questions.filter(q => lastShown[q.id] == null).length} of ${questions.length} questions not yet shown to this student`);
+      } else if (qFormat === 'mixed' && NGN_DB.ready && questions.some(q => q.question_format === 'ngn')) {
+        // No personal history (signed out / offline): shuffle so a limited Mixed test still contains both formats
+        rotationSort(questions, {});
       }
     }
 
@@ -7953,11 +8106,13 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
     let finalQuestions = [];
     if (questionCount && questionCount > 0 && questions.length > questionCount) {
       if (useTopicSystem) {
-        // Group by topic_id (already sorted oldest-first within groups)
+        // Group by topic_id (already sorted oldest-first within groups). Each entry is a set: one question,
+        // or the six linked steps of a case study, which are never split.
         const groups = {};
-        questions.forEach(q => {
-          if (!groups[q.topic_id]) groups[q.topic_id] = [];
-          groups[q.topic_id].push(q);
+        buildQuestionUnits(questions).forEach(u => {
+          const t = u[0].topic_id;
+          if (!groups[t]) groups[t] = [];
+          groups[t].push(u);
         });
 
         const topicKeys = Object.keys(groups);
@@ -7972,13 +8127,27 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
           
           let share = Math.floor(remainingToPick / activeTopics.length);
           if (share === 0) share = 1;
+          let progressed = false;
           
           for (let i = 0; i < activeTopics.length && remainingToPick > 0; i++) {
             const tid = activeTopics[i];
-            const toTake = Math.min(share, groups[tid].length, remainingToPick);
-            finalQuestions.push(...groups[tid].splice(0, toTake));
-            remainingToPick -= toTake;
+            let taken = 0;
+            while (groups[tid].length && taken < share && remainingToPick > 0) {
+              const at = groups[tid].findIndex(u => u.length <= remainingToPick); // first set that still fits
+              if (at < 0) break;
+              const u = groups[tid].splice(at, 1)[0];
+              finalQuestions.push(...u);
+              taken += u.length;
+              remainingToPick -= u.length;
+              progressed = true;
+            }
           }
+          if (!progressed) break; // only case studies larger than what is left remain
+        }
+        // The pool holds only case studies larger than the limit: use the smallest one rather than return nothing
+        if (!finalQuestions.length) {
+          const all = topicKeys.flatMap(t => groups[t]).sort((a, b) => a.length - b.length);
+          if (all.length) finalQuestions.push(...all[0]);
         }
       } else {
         // Legacy: Just take oldest N
@@ -7988,6 +8157,7 @@ async function loadQuestions(testId, categoryFilter = null, questionCount = null
       finalQuestions = questions;
     }
     
+    finalQuestions = buildQuestionUnits(finalQuestions).flat(); // case-study steps back together, in order
     if (leanRows) {
       setLoadingStatus('Loading your questions...');
       const { rows, error: rowsError } = await fetchQuestionRowsByIds(finalQuestions.map(q => q.id));
@@ -9777,6 +9947,10 @@ async function openTestSetupModal() {
   // Mixed questions unless the student picks select-all-that-apply only
   _setupQuestionType = 'mixed';
   syncSetupQuestionTypeUi();
+  // Traditional + NGN together unless the student narrows it
+  _setupQuestionFormat = 'mixed';
+  syncSetupQuestionFormatUi();
+  ngnProbe().then(syncSetupQuestionFormatUi);
   // No timer unless the student chooses a timed test
   setSetupTimerMode('none');
   renderSetupAvailable();
@@ -9806,11 +9980,39 @@ function setSetupQuestionType(type) {
   refreshSetupCount();
 }
 
+// Question format chosen in the test setup: 'mixed' (default), 'ngn' (Next Generation NCLEX only) or 'no_ngn' (traditional only).
+// It works together with the topic selection, the question count, the question type and the non-repetition rotation.
+let _setupQuestionFormat = 'mixed';
+
+function syncSetupQuestionFormatUi() {
+  const ready = NGN_DB.ready === true;
+  document.querySelectorAll('#setupQuestionFormat .setup-seg').forEach(b => {
+    b.classList.toggle('active', b.dataset.format === _setupQuestionFormat);
+    if (b.dataset.format === 'ngn') { b.disabled = NGN_DB.ready === false; b.style.opacity = NGN_DB.ready === false ? '0.45' : ''; }
+  });
+  if (!ready && _setupQuestionFormat === 'ngn' && NGN_DB.ready === false) { _setupQuestionFormat = 'mixed'; }
+  const hint = document.getElementById('setupQuestionFormatHint');
+  if (hint) hint.textContent = NGN_DB.ready === false
+    ? 'Next Generation NCLEX questions are not available yet. Only traditional questions are used.'
+    : _setupQuestionFormat === 'ngn'
+      ? 'NGN only: unfolding case studies, bow-tie, trend, matrix, cloze, drag-and-drop and highlight questions.'
+      : _setupQuestionFormat === 'no_ngn'
+        ? 'Traditional single-answer and select-all-that-apply questions only. No NGN questions.'
+        : 'Traditional and Next Generation NCLEX (NGN) questions together.';
+}
+
+function setSetupQuestionFormat(format) {
+  _setupQuestionFormat = (format === 'ngn' || format === 'no_ngn') ? format : 'mixed';
+  syncSetupQuestionFormatUi();
+  refreshSetupCount();
+}
+
 // Exact count of questions available for the current topics and question type
 async function refreshSetupCount() {
   const topicIds = TEST_CONFIG.selectedTopicIds || [];
   const type = _setupQuestionType;
-  if (type === 'mixed') {
+  const format = _setupQuestionFormat;
+  if (type === 'mixed' && format === 'mixed') {
     const counts = window._cachedTopicCounts || {};
     _setupAvailableCount = topicIds.reduce((sum, id) => sum + (counts[id] || 0), 0) || null;
   } else {
@@ -9825,15 +10027,34 @@ async function refreshSetupCount() {
       const map = await loadMissedQuestions(true);
       if (req !== _setupCountRequest) return;
       const wanted = new Set(topicIds);
-      _setupAvailableCount = [...map.values()].filter(t => wanted.has(t)).length;
+      const missedIds = [...map].filter(([, t]) => wanted.has(t)).map(([id]) => id);
+      await ngnProbe();
+      if (format === 'mixed' || !NGN_DB.ready) {
+        _setupAvailableCount = missedIds.length;
+      } else {
+        // Only the missed questions of the chosen format count
+        let n = 0;
+        for (let i = 0; i < missedIds.length; i += 200) {
+          const { count } = await db.from('test_questions').select('*', { count: 'exact', head: true })
+            .eq('is_active', true).eq('question_format', format === 'ngn' ? 'ngn' : 'standard').in('id', missedIds.slice(i, i + 200));
+          n += count || 0;
+        }
+        if (req !== _setupCountRequest) return;
+        _setupAvailableCount = n;
+      }
       renderSetupAvailable();
       return;
     }
+    await ngnProbe();
     let query = db.from('test_questions')
       .select('*', { count: 'exact', head: true })
       .eq('is_active', true)
       .in('topic_id', topicIds);
-    if (type === 'sata') query = query.eq('is_multiple_choice', true);
+    if (type === 'sata') query = NGN_DB.ready ? query.or('is_multiple_choice.eq.true,ngn_type.eq.sata') : query.eq('is_multiple_choice', true);
+    if (NGN_DB.ready) {
+      if (format === 'ngn') query = query.eq('question_format', 'ngn');
+      else if (format === 'no_ngn') query = query.eq('question_format', 'standard');
+    }
     const { count, error } = await query;
     if (req !== _setupCountRequest) return;
     if (!error && count != null) {
@@ -9914,7 +10135,9 @@ function onSetupLimitInput() {
   if (startBtn) startBtn.disabled = result === false || n === 0;
   if (n === 0 && hint && !error) {
     hint.classList.add('error');
-    hint.textContent = _setupQuestionType === 'sata'
+    hint.textContent = _setupQuestionFormat === 'ngn'
+      ? 'Your selected topics have no Next Generation NCLEX (NGN) questions yet. Choose Mixed or No NGN, or pick other topics.'
+      : _setupQuestionType === 'sata'
       ? 'Your selected topics have no SATA ("Select all that apply") questions. Choose Mixed or pick other topics.'
       : _setupQuestionType === 'missed'
         ? 'You have no missed questions in these topics. Finish a test first, or choose Mixed.'
@@ -9993,6 +10216,7 @@ async function confirmTestSetup() {
   TEST_CONFIG.shuffleQuestions = mixQAToggle ? mixQAToggle.checked : true;
   TEST_CONFIG.shuffleOptions   = true; // answer choices are always shuffled
   TEST_CONFIG.questionType     = ['sata', 'missed'].includes(_setupQuestionType) ? _setupQuestionType : 'mixed';
+  TEST_CONFIG.questionFormat   = ['ngn', 'no_ngn'].includes(_setupQuestionFormat) ? _setupQuestionFormat : 'mixed';
   TEST_CONFIG.questionCount    = limit;
   closeTestSetupModal();
   await launchTestFromSelection();
@@ -10306,7 +10530,7 @@ async function initializeNewTest() {
   
   // Shuffle questions if enabled
   if (TEST_CONFIG.shuffleQuestions) {
-    testState.questions = shuffleArray(questions, testState.shuffleSeed);
+    testState.questions = shuffleQuestionUnits(questions, testState.shuffleSeed);
   } else {
     testState.questions = [...questions];
   }
@@ -10383,11 +10607,11 @@ async function resumeTest(saved) {
   // Fix: treat empty array same as null — empty array is truthy but means "no topics selected"
   const rawTopicIds = TEST_CONFIG.selectedTopicIds;
   const topicIds = (rawTopicIds && rawTopicIds.length > 0) ? rawTopicIds : null;
-  const questions = await loadQuestions(saved.testId, TEST_CONFIG.categoryFilter, null, topicIds, { questionType: 'mixed' });
+  const questions = await loadQuestions(saved.testId, TEST_CONFIG.categoryFilter, null, topicIds, { questionType: 'mixed', questionFormat: 'mixed' });
   
   // Reconstruct questions with the same deterministic seed — produces identical order on every device
   if (TEST_CONFIG.shuffleQuestions) {
-    testState.questions = shuffleArray(questions, saved.shuffleSeed);
+    testState.questions = shuffleQuestionUnits(questions, saved.shuffleSeed);
   } else {
     testState.questions = [...questions];
   }
@@ -10788,9 +11012,12 @@ function _renderQuestionNavigatorImpl() {
     else if (answerStatus === 'correct') targetState = 'answered';
     // NOTE: selecting an option WITHOUT clicking Check Answer does NOT mark as answered
 
-    if (btn.dataset.computedState !== targetState) {
-       btn.className = 'question-num ' + targetState;
-       btn.dataset.computedState = targetState;
+    const lockedStep = ngnStepLocked(index);
+    const stateKey = targetState + (lockedStep ? ' ngn-locked-step' : '');
+    if (btn.dataset.computedState !== stateKey) {
+       btn.className = 'question-num ' + stateKey;
+       btn.dataset.computedState = stateKey;
+       btn.title = lockedStep ? 'Locked: answer the previous step of this case study first' : '';
     }
   }
   
@@ -10896,6 +11123,179 @@ function scrollQuestionToTop() {
   setTimeout(() => reset(true), 500);
 }
 
+// ============================================
+// NEXT GENERATION NCLEX (NGN) QUESTIONS
+// ============================================
+// An NGN question carries its whole definition (js/ngn-engine.js renders, scores and reviews it). Answers are plain JSON in
+// testState.answers, so saving, restoring and the "ongoing test" sync need nothing special. The six steps of an unfolding
+// case study are separate questions linked by caseId / caseStep; a step opens only after the previous step is answered, so
+// no later clinical information is shown early.
+const NGN_UI = { ctl: null, qid: null, canCheck: false, lastRow: null };
+
+function isNgnQuestion(q) { return !!(q && q.ngn && typeof NGN !== 'undefined'); }
+function ngnHasAnswer(q) { return isNgnQuestion(q) && NGN.isAnswered(q.ngn, testState.answers[q.id]); }
+
+// Index of the first case-study step the student cannot open yet (a step is locked until the step before it is answered)
+function ngnStepLocked(index) {
+  const q = testState.questions[index];
+  if (!isNgnQuestion(q) || !q.caseId || !(q.caseStep > 1)) return false;
+  if (TEACHER_MODE.enabled) return false; // the instructor shows the whole case
+  const prev = testState.questions.find(x => x.caseId === q.caseId && x.caseStep === q.caseStep - 1);
+  return !!prev && !ngnHasAnswer(prev);
+}
+function ngnLockToast() { showToast('Answer the previous step of this case study to open the next one.', 'warning'); }
+
+function resetNgnHosts() {
+  const banner = document.getElementById('ngnCaseBanner');
+  const ehr = document.getElementById('ngnEhrHost');
+  if (banner) { banner.style.display = 'none'; banner.textContent = ''; }
+  if (ehr) { ehr.style.display = 'none'; ehr.textContent = ''; ehr.className = ''; }
+  const c = document.getElementById('optionsContainer');
+  if (c) { c.classList.remove('ngn-root', 'ngn-scope', 'ngn-locked'); c.removeAttribute('data-ngn-type'); }
+  NGN_UI.ctl = null; NGN_UI.qid = null;
+}
+
+function renderNgnCaseBanner(question) {
+  const banner = document.getElementById('ngnCaseBanner');
+  if (!banner) return;
+  if (!question.caseId) { banner.style.display = 'none'; banner.textContent = ''; return; }
+  const steps = testState.questions.filter(x => x.caseId === question.caseId).sort((a, b) => a.caseStep - b.caseStep);
+  const info = (question.ngn && question.ngn.case) || {};
+  const name = (typeof NGN !== 'undefined' && NGN.CASE_STEPS[question.caseStep - 1]) || '';
+  banner.textContent = '';
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  banner.appendChild(mk('span', 'ngn-step-case', 'Unfolding case study'));
+  banner.appendChild(mk('span', 'ngn-step-name', `Step ${question.caseStep} of ${info.total || 6} · ${name}`));
+  if (info.title) banner.appendChild(mk('span', '', info.title));
+  const dots = mk('span', 'ngn-step-dots');
+  steps.forEach(st => dots.appendChild(mk('i', st.caseStep === question.caseStep ? 'now' : (ngnHasAnswer(st) ? 'done' : ''))));
+  banner.appendChild(dots);
+  banner.style.display = '';
+}
+
+function renderNgnQuestion(question) {
+  const container = document.getElementById('optionsContainer');
+  const ehrHost = document.getElementById('ngnEhrHost');
+  renderNgnCaseBanner(question);
+  if (ehrHost) { ehrHost.className = ''; NGN.mountEhr(ehrHost, question.ngn, { key: String(question.id) }); }
+  const checked = !!testState.answerStatus[question.id];
+  const saved = testState.answers[question.id];
+  const instruction = question.ngn.instruction;
+  NGN_UI.qid = question.id;
+  NGN_UI.ctl = NGN.mount(container, question.ngn, {
+    seed: String(question.id), answer: saved === undefined ? null : saved, locked: checked,
+    onChange: answer => ngnAnswerChanged(question, answer)
+  });
+  if (instruction) container.insertBefore(Object.assign(document.createElement('div'), { className: 'ngn-instruction', textContent: instruction }), container.firstChild);
+  NGN_UI.canCheck = !checked && !(TEACHER_MODE.isStudent && !TEACHER_MODE.enabled);
+  NGN_UI.lastRow = null;
+  if (!container._ngnRowTrack) {
+    container._ngnRowTrack = true;
+    container.addEventListener('click', e => { NGN_UI.lastRow = e.target.closest('.option'); }, true);
+  }
+  updateNgnCheckButton(question);
+}
+
+// Choice-based formats (select all, select N, grouping) get the same inline Check button as regular questions: it shows once
+// there is an answer and sits inside the option row the student just selected. Every other format keeps the Check button
+// right-aligned below the answer, greyed out until something is answered.
+function updateNgnCheckButton(question) {
+  const container = document.getElementById('optionsContainer');
+  let btn = document.getElementById('ngnCheckBtn');
+  let row = document.getElementById('ngnCheckRow');
+  if (!container || !NGN_UI.canCheck) {
+    if (btn) btn.remove();
+    if (row) row.remove();
+    return;
+  }
+  const answered = ngnHasAnswer(question);
+  const inline = !!container.querySelector('.option');
+  if (inline && !answered) {
+    if (btn) btn.remove();
+    if (row) row.remove();
+    return;
+  }
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.type = 'button'; btn.id = 'ngnCheckBtn'; btn.className = 'option-check-btn';
+    btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="display:inline"><polyline points="20 6 9 17 4 12"/></svg> Check';
+    btn.onclick = e => { e.stopPropagation(); checkAnswer(); };
+    btn.onkeydown = e => e.stopPropagation();
+  }
+  btn.disabled = !answered;
+  const selected = container.querySelectorAll('.option.selected');
+  const target = inline ? (NGN_UI.lastRow && NGN_UI.lastRow.classList.contains('selected') ? NGN_UI.lastRow : selected[selected.length - 1]) : null;
+  if (target) {
+    if (row) row.remove();
+    if (btn.parentElement !== target) target.appendChild(btn);
+  } else {
+    if (!row) {
+      row = document.createElement('div');
+      row.id = 'ngnCheckRow';
+      row.style.cssText = 'margin-top:16px;display:flex;justify-content:flex-end';
+      container.appendChild(row);
+    }
+    if (btn.parentElement !== row) row.appendChild(btn);
+  }
+}
+
+function ngnAnswerChanged(question, answer) {
+  testState.answers[question.id] = NGN.isAnswered(question.ngn, answer) ? answer : null;
+  delete testState.answerStatus[question.id];
+  const fb = document.getElementById('answerFeedback');
+  if (fb) fb.style.display = 'none';
+  // the widget repaints its selected rows right after this call
+  setTimeout(() => { if (NGN_UI.qid === question.id) updateNgnCheckButton(question); }, 0);
+  saveToLocalStorage();
+  renderQuestionNavigator();
+}
+
+// Correct / partial / incorrect panel with the points, the scoring method, the answers and a rationale for every choice
+function renderNgnFeedback(feedbackEl, question) {
+  const answer = testState.answers[question.id];
+  const sc = NGN.score(question.ngn, answer);
+  const full = sc.max > 0 && sc.points >= sc.max;
+  const partial = !full && sc.points > 0;
+  const tone = full ? ['rgba(16,185,129,0.12)', 'rgba(16,185,129,0.45)', '#a7f3d0', 'Correct!', 'correct']
+    : partial ? ['rgba(245,158,11,0.12)', 'rgba(245,158,11,0.5)', '#fde68a', 'Partial credit', 'partial']
+    : ['rgba(239,68,68,0.12)', 'rgba(239,68,68,0.45)', '#fca5a5', 'Incorrect', 'wrong'];
+  feedbackEl.style.background = tone[0];
+  feedbackEl.style.border = '1.5px solid ' + tone[1];
+  feedbackEl.style.color = tone[2];
+  feedbackEl.dataset.fb = tone[4];
+  feedbackEl.textContent = '';
+  const title = document.createElement('div');
+  title.className = 'fb-title';
+  title.style.cssText = `font-size:17px;font-weight:800;color:${tone[2]};margin-bottom:6px`;
+  title.textContent = tone[3];
+  feedbackEl.appendChild(title);
+  feedbackEl.appendChild(NGN.reviewNode(question.ngn, answer));
+  const links = document.createElement('div');
+  links.innerHTML = noteLinkHtml(question);
+  feedbackEl.appendChild(links);
+}
+
+function checkNgnAnswer(question) {
+  const answer = testState.answers[question.id];
+  if (!NGN.isAnswered(question.ngn, answer)) { showToast('Please answer the question first', 'warning'); return; }
+  const sc = NGN.score(question.ngn, answer);
+  const full = sc.max > 0 && sc.points >= sc.max;
+  testState.answerStatus[question.id] = full ? 'correct' : 'incorrect';
+  saveToLocalStorage();
+  coldCallUpdateBadgeIfPending(full);
+  if (NGN_UI.ctl && NGN_UI.qid === question.id) NGN_UI.ctl.lock();
+  const fb = document.getElementById('answerFeedback');
+  fb.style.display = 'block';
+  renderNgnFeedback(fb, question);
+  NGN_UI.canCheck = false;
+  const row = document.getElementById('ngnCheckRow');
+  if (row) row.remove();
+  const ckBtn = document.getElementById('ngnCheckBtn');
+  if (ckBtn) ckBtn.remove();
+  if (question.caseId) renderNgnCaseBanner(question);
+  renderQuestionNavigator();
+}
+
 function renderQuestion() {
   // ── Safety guard ────────────────────────────────────────────────────────
   // If questions aren't loaded yet (or currentIndex is somehow out of range),
@@ -10969,8 +11369,9 @@ function renderQuestion() {
   
   // Update question type badge
   const typeBadge = document.getElementById('questionType');
-  typeBadge.textContent = question.multi ? 'Multiple Answer' : 'Single Answer';
-  typeBadge.classList.toggle('multi', !!question.multi);
+  const isNgn = isNgnQuestion(question);
+  typeBadge.textContent = isNgn ? 'NGN · ' + NGN.typeLabel(question.ngn) : (question.multi ? 'Multiple Answer' : 'Single Answer');
+  typeBadge.classList.toggle('multi', isNgn || !!question.multi);
   
   // Update question stem (from active language)
   // Disclaimer question: render with paragraph formatting instead of plain text
@@ -10991,6 +11392,10 @@ function renderQuestion() {
   updateHintButton(question);
   ensureHintAvailability();
   
+  if (isNgn) {
+    renderNgnQuestion(question);
+  } else {
+  resetNgnHosts();
   // Render options (text from active language, id/value always from EN for correct-check)
   const container = document.getElementById('optionsContainer');
   const frag = document.createDocumentFragment();
@@ -11067,6 +11472,7 @@ function renderQuestion() {
   });
 
   container.replaceChildren(frag);
+  }
   
   // Update flag button
   const flagBtn = document.getElementById('flagBtn');
@@ -11291,6 +11697,13 @@ function questionCredit(q, userAnswer) {
   const maxPoints = Number(q.points) > 0 ? Number(q.points) : 1;
   const answered = userAnswer !== null && userAnswer !== undefined && !(Array.isArray(userAnswer) && userAnswer.length === 0);
   let share = 0; // 0..1 before the hint cap
+  if (isNgnQuestion(q)) {
+    // NGN: the engine's own points (0/1, +/- or rationale scoring); no hints apply
+    const sc = NGN.score(q.ngn, userAnswer);
+    const max = sc.max > 0 ? sc.max : 1;
+    return { level: 0, label: null, cap: 1, share: answered && sc.max ? sc.points / sc.max : 0, maxPoints: max,
+      earnedPoints: answered ? hintRound(sc.points) : 0, pointsBeforeHint: answered ? hintRound(sc.points) : 0, answered };
+  }
   if (answered) {
     if (q.multi) { const sc = sataScore(q, userAnswer); share = sc.max ? sc.points / sc.max : 0; }
     else share = (q.correct || []).map(String).includes(String(userAnswer)) ? 1 : 0;
@@ -11324,7 +11737,7 @@ function updateHintButton(question) {
   const btn = document.getElementById('hintBtn');
   if (!btn) return;
   const q = question || testState.questions[testState.currentIndex];
-  const show = !!q && !q.isDisclaimer && hintsAllowedHere();
+  const show = !!q && !q.isDisclaimer && !isNgnQuestion(q) && hintsAllowedHere();
   btn.style.display = show ? '' : 'none';
   if (!show) return;
   const level = hintLevelOf(q.id);
@@ -11586,6 +11999,7 @@ function rationaleRowsHtml(rationaleText) {
 
 // Shared Correct/Incorrect feedback panel — used on Check and when revisiting a checked question
 function renderAnswerFeedback(feedbackEl, isCorrect, rationaleText, question) {
+  if (isNgnQuestion(question)) { renderNgnFeedback(feedbackEl, question); return; }
   if (isCorrect) {
     feedbackEl.style.background = 'rgba(16,185,129,0.12)';
     feedbackEl.style.border = '1.5px solid rgba(16,185,129,0.45)';
@@ -11636,6 +12050,7 @@ function checkAnswer() {
   
   const question = testState.questions[testState.currentIndex];
   if (!question) return;
+  if (isNgnQuestion(question)) { checkNgnAnswer(question); return; }
   const userAnswer = testState.answers[question.id];
   
   if (!userAnswer) {
@@ -11700,6 +12115,7 @@ function goToQuestion(index) {
     return;
   }
   
+  if (ngnStepLocked(index)) { ngnLockToast(); return; }
   testState.currentIndex = index;
   renderQuestion();
   if (typeof coldCallState !== 'undefined' && coldCallState.lastPicked) {
@@ -11721,6 +12137,7 @@ function nextQuestion() {
   }
   
   if (testState.currentIndex < testState.questions.length - 1) {
+    if (ngnStepLocked(testState.currentIndex + 1)) { ngnLockToast(); return; }
     testState.currentIndex++;
     renderQuestion();
     if (typeof coldCallState !== 'undefined' && coldCallState.lastPicked) {
@@ -12361,6 +12778,7 @@ function buildSavedSessionPayload(sessionName, extraConfig) {
       categoryFilter: TEST_CONFIG.categoryFilter || null,
       questionCount: TEST_CONFIG.questionCount || null,
       questionType: ['sata', 'missed'].includes(TEST_CONFIG.questionType) ? TEST_CONFIG.questionType : 'mixed',
+      questionFormat: ['ngn', 'no_ngn'].includes(TEST_CONFIG.questionFormat) ? TEST_CONFIG.questionFormat : 'mixed',
       shuffleOptions: TEST_CONFIG.shuffleOptions,
       timeLimitMinutes: TEST_CONFIG.timeLimitMinutes || null,
       elapsedMs: Math.max(0, Date.now() - testState.startTime),
@@ -12807,6 +13225,7 @@ const SAVED_Q_CACHE_MS = 10 * 60 * 1000;
 const SAVED_Q_BATCH = 100;
 
 async function fetchQuestionRowsByIds(ids) {
+  await ngnProbe();
   const now = Date.now();
   const rows = new Map();
   const missing = [];
@@ -12818,7 +13237,7 @@ async function fetchQuestionRowsByIds(ids) {
     const batches = [];
     for (let i = 0; i < missing.length; i += SAVED_Q_BATCH) batches.push(missing.slice(i, i + SAVED_Q_BATCH));
     const results = await Promise.all(batches.map(batch => withTimeout(
-      db.from('test_questions').select(QUESTION_COLUMNS).in('id', batch),
+      db.from('test_questions').select(questionColumns()).in('id', batch),
       25000, 'Loading the questions timed out')));
     const failed = results.find(r => r.error);
     if (failed) return { rows, error: failed.error };
@@ -13277,21 +13696,7 @@ async function loadSavedSessionInner(sessionId) {
       // Map the array into a dictionary for quick lookup by ID
       const fullQMap = {};
       (fullQuestionsList || []).forEach(q => {
-        fullQMap[q.id] = {
-          id: q.id,
-          stem: q.question_stem,
-          stem_hy: q.question_stem_hy || null,
-          options: q.options,
-          options_hy: q.options_hy || null,
-          correct: parseCorrectAnswer(q.correct_answer),
-          multi: q.is_multiple_choice,
-          rationale: q.rationale,
-          rationale_hy: q.rationale_hy || null,
-          category: q.category,
-          points: q.points || 1,
-          displayOrder: q.display_order,
-          topic_id: q.topic_id
-        };
+        fullQMap[q.id] = parseQuestionRow(q);
       });
 
       // Rebuild testState.questions with full DB records, perfectly matching the saved order
@@ -13340,6 +13745,7 @@ async function loadSavedSessionInner(sessionId) {
   const parsedConfig = parseSessionField(session.test_config, {});
   TEST_CONFIG.timeLimitMinutes = null; // older saves had no timer
   TEST_CONFIG.questionType = 'mixed';  // older saves: every question type
+  TEST_CONFIG.questionFormat = 'mixed'; // older saves: traditional and NGN questions alike
   TEST_CONFIG.selectedGroups = [];     // older saves: rebuilt from the topic ids when the dropdown opens
   TEST_CONFIG.testNumber = null;       // older saves are numbered when resumed
   TEST_CONFIG.openedAt = null;
@@ -14064,12 +14470,18 @@ function calculateResults() {
     let status = 'skipped';
     
     if (userAnswer !== null && userAnswer !== undefined) {
+      if (isNgnQuestion(q)) {
+        // NGN: full credit counts as correct; partial credit still adds its points to the score below
+        const sc = NGN.score(q.ngn, userAnswer);
+        isCorrect = sc.max > 0 && sc.points >= sc.max;
+      } else {
       // Normalize both sides to sorted string arrays for reliable comparison
       const userSet = new Set(Array.isArray(userAnswer) ? userAnswer.map(String) : [String(userAnswer)]);
       const correctSet = new Set(q.correct.map(String));
 
       isCorrect = correctSet.size === userSet.size &&
                   [...correctSet].every(id => userSet.has(id));
+      }
       
       if (isCorrect) {
         correct++;
@@ -14097,6 +14509,7 @@ function calculateResults() {
       correctAnswer: q.correct,
       isCorrect: isCorrect,
       status: status,
+      partial: isNgnQuestion(q) && status === 'incorrect' && credit.share > 0,
       credit: credit
     };
   });
@@ -14276,6 +14689,7 @@ function showReview() {
       statusBadge = '<span class="review-status skipped">Skipped</span>';
     }
     
+    if (detail.partial) statusBadge = '<span class="review-status incorrect" style="background:rgba(245,158,11,0.15);border-color:rgba(245,158,11,0.5);color:#fbbf24">Partial credit</span>';
     let html = `
       <div class="review-header">
         <div class="review-qnum">Question <strong>${String(number).padStart(2, '0')}</strong></div>
@@ -14283,6 +14697,13 @@ function showReview() {
       </div>
       <div class="review-stem">${stemHtml(q.stem)}</div>
     `;
+
+    if (isNgnQuestion(q)) {
+      const caseInfo = q.caseId ? `<div class="review-credit" style="font-size:12px;font-weight:700;color:#c9a84c;margin-bottom:8px">Unfolding case study · step ${q.caseStep} of 6 · ${escapeHtml(NGN.CASE_STEPS[q.caseStep - 1] || '')}</div>` : '';
+      div.innerHTML = html.replace('<div class="review-stem">', caseInfo + '<div class="review-stem">') + NGN.reviewHtml(q.ngn, detail.userAnswer) + noteLinkHtml(q);
+      frag.appendChild(div);
+      return;
+    }
 
     // SATA: NCLEX +/- points and the correct options the student did not select
     const sata = !!q.multi;
@@ -15111,6 +15532,17 @@ function buildAnsweredSnapshot() {
     const rawAnswer = answersMap[q.id];
     if (!rawAnswer || (Array.isArray(rawAnswer) && rawAnswer.length === 0)) return acc;
 
+    const full = testState.questions.find(x => String(x.id) === String(q.id));
+    if (isNgnQuestion(full)) {
+      const sc = NGN.score(full.ngn, rawAnswer);
+      acc.push({
+        index: idx + 1, id: q.id, stem: q.stem,
+        answers: [{ id: 'ngn', text: `${NGN.typeLabel(full.ngn)}: ${hintFmt(sc.points)} of ${hintFmt(sc.max)} points (${NGN.methodLabel(full.ngn)})` }],
+        ngn_points: sc.points, ngn_max: sc.max,
+        hint_level: 0, hint_label: null, max_points: sc.max, points_before_hint: sc.points, points_earned: sc.points
+      });
+      return acc;
+    }
     const answerIds = Array.isArray(rawAnswer) ? rawAnswer : [rawAnswer];
     const options = Array.isArray(q.options) ? q.options : [];
     const answerDetails = answerIds.map(id => {

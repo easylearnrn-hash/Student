@@ -901,6 +901,7 @@
 
   <script src="js/supabase.min.js"></script>
   <script src="js/supabase-config.js"></script>
+  <script src="js/ngn-engine.js"></script>
   <script src="js/acnhs-logo-base64.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>
@@ -1014,6 +1015,48 @@
       </div>
 
       <div id="log" class="progress-log"></div>
+    </div>
+
+    <!-- NGN CARD -->
+    <div id="ngnSection" class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <div class="card-title-icon">🧩</div>
+          <span>Next Generation NCLEX (NGN) Questions</span>
+        </div>
+      </div>
+      <div class="hint">
+        <strong>Create or edit NGN questions —</strong> paste a topic file (<code>case_study</code> + <code>items</code>), a single question object, or an array of questions.
+        <em>Preview</em> renders them with the real exam interface and runs the scoring self-test. <em>Insert</em> adds them to the topic chosen above;
+        <em>Save changes</em> updates the NGN question you opened with its <em>Edit</em> button in "Existing Questions".
+        The full content rules (note-based sources, rationale for every choice) are checked by <code>ngn/ngn_tools.py validate</code>.
+      </div>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="ngnSubject">Subject <span class="req">*</span></label>
+          <select id="ngnSubject" disabled><option value="">Loading subjects…</option></select>
+        </div>
+        <div class="form-group">
+          <label for="ngnTopic">Topic <span class="req">*</span></label>
+          <select id="ngnTopic" disabled><option value="">Select a subject first</option></select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="ngnJson">NGN question JSON</label>
+        <textarea id="ngnJson" spellcheck="false" style="min-height:220px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px" placeholder='{"type":"sata","key":"my-question","stem":"...","options":[{"id":"a","text":"..."}],"correct":["a"],"rationale":{"a":"..."},"overall":"..."}'></textarea>
+      </div>
+      <div class="row">
+        <button id="ngnPreviewBtn" class="btn-secondary" type="button">Preview &amp; self-test</button>
+        <button id="ngnInsertBtn" class="btn-primary" type="button" disabled>Insert into selected topic</button>
+        <button id="ngnSaveBtn" class="btn-secondary" type="button" style="display:none">Save changes</button>
+        <span id="ngnEditing" style="font-size:12.5px;color:var(--text-muted)"></span>
+      </div>
+      <div id="ngnMsg" class="progress-log" style="display:none"></div>
+      <div id="ngnPreview"></div>
+      <div style="margin-top:22px">
+        <div style="font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--gold-500);margin-bottom:8px">NGN questions already in this topic <span id="ngnExistingCount" style="font-weight:400;color:var(--text-muted)"></span></div>
+        <div id="ngnExisting" class="questions-list"></div>
+      </div>
     </div>
 
     <!-- MANAGE CARD -->
@@ -1376,9 +1419,10 @@
       els.bulkActions.style.display = 'none';
 
       try {
+        await ngnAdmin.probe();
         const { data, error } = await db
           .from('test_questions')
-          .select('id, question_stem, options, correct_answer, rationale, display_order, is_flagged')
+          .select('id, question_stem, options, correct_answer, rationale, display_order, is_flagged' + (ngnAdmin.ready ? ', question_format, ngn_type, ngn_data, case_study_id, case_step' : ''))
           .eq('topic_id', topicId)
           .eq('is_active', true)
           .order('display_order', { ascending: true });
@@ -1409,7 +1453,10 @@
           card.dataset.id = q.id;
           card.dataset.q = JSON.stringify(q); // store full data for edit
 
-          const optHtml = Array.isArray(q.options)
+          if (q.question_format === 'ngn') { ngnAdmin.rows[q.id] = q; }
+          const optHtml = q.question_format === 'ngn'
+            ? '<div style="color:var(--text-muted);font-size:12.5px">NGN · ' + esc(NGN.typeLabel(q.ngn_data)) + (q.case_step ? ' · case step ' + q.case_step + ' of 6' : '') + '</div>'
+            : Array.isArray(q.options)
             ? q.options.map(function(o) {
                 const correct = Array.isArray(q.correct_answer) && q.correct_answer.includes(o.id.toLowerCase());
                 return '<div class="' + (correct ? 'option-correct' : '') + '">' + o.id.toUpperCase() + '. ' + esc(o.text) + (correct ? ' ✓' : '') + '</div>';
@@ -1427,7 +1474,10 @@
               (q.rationale ? '<div class="question-rationale">Rationale: ' + esc(q.rationale) + '</div>' : '') +
             '</div>' +
             '<div class="question-actions" style="display:flex;flex-direction:column;gap:6px;">' +
-              '<button class="btn-ghost" style="font-size:12.5px;padding:6px 12px;" onclick="event.stopPropagation();editQuestion(\'' + esc(q.id) + '\', this)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg> Edit</button>' +
+              (q.question_format === 'ngn'
+                ? '<button class="btn-ghost" style="font-size:12.5px;padding:6px 12px;" onclick="event.stopPropagation();ngnAdmin.edit(' + Number(q.id) + ')">Edit NGN</button>'
+                : '') +
+              '<button class="btn-ghost" style="font-size:12.5px;padding:6px 12px;' + (q.question_format === 'ngn' ? 'display:none' : '') + '" onclick="event.stopPropagation();editQuestion(\'' + esc(q.id) + '\', this)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg> Edit</button>' +
               '<button class="btn-danger" onclick="event.stopPropagation();deleteQuestion(\'' + esc(q.id) + '\')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg> Delete</button>' +
             '</div>';
 
@@ -2503,6 +2553,229 @@
     els.dupeBtn.addEventListener('click', findAndShowDuplicates);
 
     // ═══════════════════════════════════════════════
+    //  NGN (NEXT GENERATION NCLEX) BUILDER
+    // ═══════════════════════════════════════════════
+    // Items live in test_questions.ngn_data (see NGN-SCHEMA.sql). The engine (js/ngn-engine.js) renders and scores them.
+    const ngnAdmin = {
+      ready: null, rows: {}, editingId: null, items: [],
+      async probe() {
+        if (this.ready !== null) return this.ready;
+        try { const { error } = await db.from('test_questions').select('question_format').limit(1); this.ready = !error; } catch (e) { this.ready = false; }
+        return this.ready;
+      },
+      msg(text, type) {
+        const box = document.getElementById('ngnMsg');
+        box.style.display = 'block';
+        const div = document.createElement('div');
+        div.className = 'log-line' + (type ? ' log-' + type : '');
+        div.textContent = '> ' + text;
+        box.appendChild(div);
+      },
+      clearMsg() { const b = document.getElementById('ngnMsg'); b.textContent = ''; b.style.display = 'none'; },
+      slug(t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); },
+
+      // Accepts a topic file, one question, or an array. Returns [{item, key, caseId, step}].
+      parse(text) {
+        let data;
+        try { data = JSON.parse(text); } catch (e) { throw new Error('Not valid JSON: ' + e.message); }
+        const sel = document.getElementById('ngnTopic');
+        const topicName = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : 'topic';
+        const ts = this.slug(topicName), out = [], stamp = Date.now().toString(36);
+        const add = (item, key, caseId, step) => out.push({ item, key: ts + ':' + (key || item.key || ('custom-' + stamp + '-' + out.length)), caseId: caseId || null, step: step || null });
+        if (data && data.case_study && Array.isArray(data.case_study.steps)) {
+          const cid = ts + ':case';
+          data.case_study.steps.forEach((st, i) => {
+            const item = Object.assign({}, st, { case: { id: cid, title: data.case_study.title, step: i + 1, step_name: NGN.CASE_STEPS[i], total: 6 } });
+            add(item, 'case:' + (i + 1), cid, i + 1);
+          });
+          (data.items || []).forEach(it => add(Object.assign({}, it)));
+        } else if (Array.isArray(data)) data.forEach(it => add(Object.assign({}, it)));
+        else if (data && data.type) add(Object.assign({}, data));
+        else throw new Error('Expected a topic file, a question object or an array of questions.');
+        return out;
+      },
+
+      selfTest(item) {
+        const issues = [];
+        if (!NGN.TYPES.includes(item.type)) { issues.push('unknown type "' + item.type + '"'); return issues; }
+        if (!String(item.stem || '').trim()) issues.push('stem is empty');
+        try {
+          const full = NGN.score(item, NGN.answerKey(item));
+          if (!(full.max > 0)) issues.push('no scorable answer (max points 0)');
+          if (full.points !== full.max) issues.push('the answer key does not earn full points (' + full.points + '/' + full.max + ')');
+          if (NGN.score(item, null).points !== 0) issues.push('an empty answer earns points');
+        } catch (e) { issues.push('scoring failed: ' + e.message); }
+        return issues;
+      },
+
+      preview() {
+        this.clearMsg();
+        const host = document.getElementById('ngnPreview');
+        host.textContent = '';
+        let items;
+        try { items = this.parse(document.getElementById('ngnJson').value); } catch (e) { this.msg(e.message, 'error'); document.getElementById('ngnInsertBtn').disabled = true; return null; }
+        this.items = items;
+        let bad = 0;
+        items.forEach((entry, n) => {
+          const issues = this.selfTest(entry.item);
+          if (issues.length) { bad++; this.msg('Question ' + (n + 1) + ' (' + (entry.item.type || '?') + '): ' + issues.join('; '), 'error'); }
+          const card = document.createElement('div');
+          card.className = 'question-card ngn-scope';
+          card.style.cssText = 'display:block;margin-top:16px';
+          const title = document.createElement('div');
+          title.style.cssText = 'font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--gold-500);margin-bottom:8px';
+          title.textContent = (n + 1) + '. ' + NGN.typeLabel(entry.item) + ' · ' + NGN.methodLabel(entry.item) + (entry.step ? ' · case step ' + entry.step + ' of 6' : '');
+          const ehr = document.createElement('div');
+          const stem = document.createElement('p');
+          stem.style.cssText = 'font-size:16px;line-height:1.6;margin:0 0 14px';
+          stem.textContent = entry.item.stem || '';
+          const widget = document.createElement('div');
+          const fb = document.createElement('div');
+          const bar = document.createElement('div');
+          bar.style.cssText = 'display:flex;gap:8px;margin-top:10px';
+          card.append(title, ehr, stem, widget, bar, fb);
+          host.appendChild(card);
+          if (issues.length) { card.insertAdjacentHTML('afterbegin', '<div style="color:#f87171;font-size:13px;margin-bottom:8px">⚠ ' + issues.map(x => x.replace(/</g, '&lt;')).join('; ') + '</div>'); return; }
+          NGN.mountEhr(ehr, entry.item, { key: 'adm' + n });
+          let ctl = NGN.mount(widget, entry.item, { seed: 'adm' + n, answer: null, locked: false, onChange: () => {} });
+          const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-secondary'; b.textContent = label; b.onclick = fn; bar.appendChild(b); };
+          mk('Check', () => { ctl.lock(); fb.textContent = ''; fb.appendChild(NGN.reviewNode(entry.item, ctl.getAnswer())); });
+          mk('Fill correct answer', () => { fb.textContent = ''; ctl = NGN.mount(widget, entry.item, { seed: 'adm' + n, answer: NGN.answerKey(entry.item), locked: false, onChange: () => {} }); });
+          mk('Reset', () => { fb.textContent = ''; ctl = NGN.mount(widget, entry.item, { seed: 'adm' + n, answer: null, locked: false, onChange: () => {} }); });
+        });
+        this.msg(items.length + ' question' + (items.length === 1 ? '' : 's') + ' parsed, ' + (bad ? bad + ' with problems' : 'scoring self-test passed for all'), bad ? 'warn' : 'success');
+        document.getElementById('ngnInsertBtn').disabled = !!bad || !!this.editingId;
+        document.getElementById('ngnSaveBtn').disabled = !!bad;
+        return bad ? null : items;
+      },
+
+      row(entry, topicId) {
+        const item = Object.assign({}, entry.item, { v: 1 });
+        const sc = NGN.score(item, null);
+        return {
+          topic_id: topicId, question: item.stem, question_stem: item.stem, options: [], correct_answer: '[]',
+          rationale: item.overall || '', category: 'NGN v1', is_multiple_choice: false, display_order: 900000, points: Math.max(1, sc.max),
+          is_active: true, question_format: 'ngn', ngn_type: item.type, ngn_data: item, ngn_key: entry.key,
+          case_study_id: entry.caseId, case_step: entry.step, scoring_method: sc.method
+        };
+      },
+
+      async insert() {
+        const topicId = document.getElementById('ngnTopic').value;
+        if (!topicId) { await dlg.alert({ title: 'Choose a topic', message: 'Pick the subject and topic of the NGN card first.' }); return; }
+        const items = this.preview();
+        if (!items) return;
+        if (!(await this.probe())) { await dlg.error({ title: 'NGN not installed', message: 'Run NGN-SCHEMA.sql in the Supabase SQL Editor first.' }); return; }
+        const rows = items.map(e => this.row(e, topicId));
+        const { error } = await db.from('test_questions').insert(rows);
+        if (error) { this.msg('Insert failed: ' + error.message, 'error'); await dlg.error({ title: 'Insert failed', message: error.message }); return; }
+        this.msg(rows.length + ' NGN question' + (rows.length === 1 ? '' : 's') + ' added. Existing questions were not touched.', 'success');
+        this.loadExisting();
+      },
+
+      edit(id) {
+        const q = this.rows[id];
+        if (!q) return;
+        this.editingId = id;
+        document.getElementById('ngnJson').value = JSON.stringify(q.ngn_data, null, 2);
+        document.getElementById('ngnEditing').textContent = 'Editing question #' + id;
+        document.getElementById('ngnSaveBtn').style.display = '';
+        document.getElementById('ngnInsertBtn').disabled = true;
+        document.getElementById('ngnSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        this.preview();
+      },
+
+      async save() {
+        if (!this.editingId) return;
+        const items = this.preview();
+        if (!items) return;
+        if (items.length !== 1) { this.msg('Editing replaces one question: paste exactly one question object.', 'error'); return; }
+        const item = Object.assign({}, items[0].item, { v: 1 });
+        const sc = NGN.score(item, null);
+        const { error } = await db.from('test_questions').update({
+          question: item.stem, question_stem: item.stem, rationale: item.overall || '', points: Math.max(1, sc.max),
+          ngn_type: item.type, ngn_data: item, scoring_method: sc.method
+        }).eq('id', this.editingId);
+        if (error) { this.msg('Save failed: ' + error.message, 'error'); await dlg.error({ title: 'Save failed', message: error.message }); return; }
+        this.msg('Question #' + this.editingId + ' updated.', 'success');
+        this.editingId = null;
+        document.getElementById('ngnEditing').textContent = '';
+        document.getElementById('ngnSaveBtn').style.display = 'none';
+        this.loadExisting();
+      },
+
+      async loadSubjects() {
+        const subSel = document.getElementById('ngnSubject'), topSel = document.getElementById('ngnTopic');
+        try {
+          const [{ data: subs, error: e1 }, { data: tops, error: e2 }] = await Promise.all([
+            db.from('test_subjects').select('id, name').eq('is_active', true).order('display_order'),
+            db.from('test_topics').select('id, subject_id, name').order('display_order')
+          ]);
+          if (e1) throw e1; if (e2) throw e2;
+          this.topics = tops || [];
+          subSel.innerHTML = '<option value="">— Select Subject —</option>';
+          (subs || []).forEach(x => subSel.appendChild(new Option(x.name, x.id)));
+          subSel.disabled = false;
+        } catch (e) { subSel.innerHTML = '<option value="">Error loading subjects</option>'; this.msg('Could not load subjects: ' + e.message, 'error'); }
+        subSel.addEventListener('change', () => {
+          topSel.innerHTML = '<option value="">— Select Topic —</option>';
+          this.topics.filter(t => t.subject_id === subSel.value).forEach(t => topSel.appendChild(new Option(t.name, t.id)));
+          topSel.disabled = !subSel.value;
+          this.loadExisting();
+        });
+        topSel.addEventListener('change', () => this.loadExisting());
+      },
+
+      async loadExisting() {
+        const topicId = document.getElementById('ngnTopic').value, host = document.getElementById('ngnExisting');
+        host.textContent = '';
+        document.getElementById('ngnExistingCount').textContent = '';
+        document.getElementById('ngnInsertBtn').disabled = !topicId || !!this.editingId;
+        if (!topicId) return;
+        if (!(await this.probe())) { host.textContent = 'NGN is not installed yet. Run NGN-SCHEMA.sql in the Supabase SQL Editor.'; return; }
+        const { data, error } = await db.from('test_questions').select('id, question_stem, ngn_type, ngn_data, case_study_id, case_step')
+          .eq('topic_id', topicId).eq('question_format', 'ngn').order('case_study_id', { nullsFirst: false }).order('case_step').order('id');
+        if (error) { host.textContent = 'Could not load: ' + error.message; return; }
+        document.getElementById('ngnExistingCount').textContent = '— ' + data.length;
+        data.forEach(q => {
+          this.rows[q.id] = q;
+          const card = document.createElement('div');
+          card.className = 'question-card';
+          card.style.cssText = 'display:flex;gap:12px;align-items:flex-start';
+          const body = document.createElement('div');
+          body.className = 'question-body';
+          const stem = document.createElement('div');
+          stem.className = 'question-stem';
+          stem.textContent = q.question_stem;
+          const meta = document.createElement('div');
+          meta.style.cssText = 'color:var(--text-muted);font-size:12.5px;margin-top:4px';
+          meta.textContent = 'NGN · ' + NGN.typeLabel(q.ngn_data) + (q.case_step ? ' · case step ' + q.case_step + ' of 6' : '');
+          body.append(stem, meta);
+          const actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+          const eb = document.createElement('button'); eb.className = 'btn-ghost'; eb.textContent = 'Edit'; eb.onclick = () => this.edit(q.id);
+          const db2 = document.createElement('button'); db2.className = 'btn-danger'; db2.textContent = 'Delete'; db2.onclick = () => this.remove(q.id);
+          actions.append(eb, db2);
+          card.append(body, actions);
+          host.appendChild(card);
+        });
+      },
+
+      async remove(id) {
+        const ok = await dlg.confirm({ title: 'Delete NGN question', message: 'This permanently removes this NGN question. Existing students\' saved answers to it are kept but it will no longer load.', confirmLabel: 'Delete' });
+        if (!ok) return;
+        const { error } = await db.from('test_questions').delete().eq('id', id);
+        if (error) { await dlg.error({ title: 'Delete failed', message: error.message }); return; }
+        this.msg('Question #' + id + ' deleted.', 'success');
+        this.loadExisting();
+      }
+    };
+    document.getElementById('ngnPreviewBtn').addEventListener('click', () => ngnAdmin.preview());
+    document.getElementById('ngnInsertBtn').addEventListener('click', () => ngnAdmin.insert());
+    document.getElementById('ngnSaveBtn').addEventListener('click', () => ngnAdmin.save());
+    window.ngnAdmin = ngnAdmin;
+
+    // ═══════════════════════════════════════════════
     //  BOOT
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', function() {
@@ -2514,6 +2787,7 @@
         logoEl.style.display = 'none';
       }
       init();
+      ngnAdmin.loadSubjects();
     });
   </script>
 </body>
