@@ -1025,7 +1025,7 @@
     opts = opts || {};
     var r = resolve(item), s = score(item, ans), keyOnly = !!opts.keyOnly; // keyOnly: answer-key view, no points panel
     reviewOrder(r, s, opts.seed);
-    var root = h('div', { class: 'ngn-review ngn-scope' });
+    var root = h('div', { class: 'ngn-review ngn-scope' + (keyOnly ? ' is-key' : '') });
     if (!keyOnly) root.appendChild(pointsPanel(item, s));
 
     var rat = h('div', { class: 'fb-rationale' }, h('div', { class: 'fb-rationale-title', text: 'Rationale' }));
@@ -1156,6 +1156,27 @@
     'body.invert-read .ngn-review .fb-opt-choice,body.invert-read .ngn-review .fb-card-title{color:#0f172a}body.invert-read .ngn-review .fb-opt-why{color:#1e293b}body.invert-read .ngn-review .fb-group{color:#6b4e0a}body.invert-read .ngn-review .fb-rationale-title{color:#0f172a}',
     'body.invert-read .ngn-review .fb-key{background:#fef3c7;border-color:#b45309;color:#451a03}body.invert-read .ngn-review .fb-key b{color:#78350f}',
     'body.invert-read #revealAllModal .ngn-select option,body.invert-read #teacherAnswerPanel .ngn-select option{background:#0f172a;color:#e2e8f0}',
+    /* Answer-key view (Reveal All / teacher panel): compact rationale so a topic is not tens of thousands of pixels tall */
+    '#revealAllModal .ngn-scope,#teacherAnswerPanel .ngn-scope{--n-fs:15px}',
+    '.ngn-review.is-key .fb-rationale{margin-top:10px;padding:10px 12px;gap:5px}',
+    '.ngn-review.is-key .fb-rationale-title{padding-bottom:5px;margin-bottom:0}',
+    '.ngn-review.is-key .fb-opt{padding:6px 10px;border-radius:8px}',
+    '.ngn-review.is-key .fb-opt-head{display:inline-flex;vertical-align:middle;gap:6px}',
+    '.ngn-review.is-key .fb-opt-letter{width:20px;height:20px;font-size:11px}',
+    '.ngn-review.is-key .fb-opt-verdict{font-size:10.5px}',
+    '.ngn-review.is-key .fb-opt-choice{display:inline;margin:0 0 0 6px;font-size:13px;vertical-align:middle}',
+    '.ngn-review.is-key .fb-opt-why{margin-top:3px;font-size:12.5px;line-height:1.5}',
+    '.ngn-review.is-key .fb-card{padding:7px 9px;gap:4px;border-radius:10px}',
+    '.ngn-review.is-key .fb-card-title{font-size:13px;line-height:1.35}',
+    '.ngn-review.is-key .fb-group{margin-top:2px;font-size:11px}',
+    '.ngn-review.is-key .fb-key{padding:7px 10px;font-size:12.5px;line-height:1.5}',
+    '.ngn-review.is-key .fb-cols{gap:8px}',
+    '#revealAllModal .ngn-review.is-key .fb-rationale,#teacherAnswerPanel .ngn-review.is-key .fb-rationale{margin-top:10px;padding:10px 12px;gap:5px}',
+    '#revealAllModal .ngn-review.is-key .fb-opt,#teacherAnswerPanel .ngn-review.is-key .fb-opt{padding:6px 10px}',
+    '#revealAllModal .ngn-review.is-key .fb-opt-why,#teacherAnswerPanel .ngn-review.is-key .fb-opt-why{margin-top:3px;font-size:12.5px;line-height:1.5}',
+    '#revealAllModal .ngn-review.is-key .fb-opt-letter,#teacherAnswerPanel .ngn-review.is-key .fb-opt-letter{width:20px;height:20px;font-size:11px}',
+    '#revealAllModal .ngn-review.is-key .fb-opt-head,#teacherAnswerPanel .ngn-review.is-key .fb-opt-head{display:inline-flex;vertical-align:middle;gap:6px}',
+    '#revealAllModal .ngn-review.is-key .fb-key,#teacherAnswerPanel .ngn-review.is-key .fb-key{padding:7px 10px;font-size:12.5px}',
     /* Reveal All and the teacher panel stay dark in light-reading mode, so they keep the dark review colours */
     ['#revealAllModal', '#teacherAnswerPanel'].map(function (m) {
       var o = 'body.invert-read ' + m + ' .ngn-scope .option';
