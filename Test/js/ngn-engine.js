@@ -331,6 +331,16 @@
   // ehr = { tabs: [ { id, title, isNew?, paragraphs?: [..], columns?: [..], rows?: [[..]], items?: [..] } ] }
   var ehrActive = {}; // remembers the open tab per question while the student moves between steps
 
+  // Health-record temperatures given in Celsius also show Fahrenheit: "37.0 C" -> "37.0 C (98.6 F)" (36-42 C only; readings already followed by a Fahrenheit value are left alone)
+  function withF(text, bareHeader) {
+    var t = str(text);
+    function f(c, unit) { return ' (' + (Math.round((c * 9 / 5 + 32) * 10) / 10).toFixed(1) + unit.replace(/C/, 'F') + ')'; }
+    if (bareHeader && /^\s*\d{2}(\.\d)?\s*$/.test(t) && +t >= 34 && +t <= 42) return t.trim() + f(+t, ' F');
+    return t.replace(/(^|[^\d.])(3[4-9]|4[0-2])(\.\d)?(\s?°?\s?C)\b(?!\s*\(?\s*\d+(\.\d)?\s*°?\s?F)/g, function (m, pre, a, b, unit) {
+      var c = +(a + (b || ''));
+      return pre + a + (b || '') + unit + f(c, /°/.test(unit) ? ' °F' : ' F').replace(' °F', '°F');
+    });
+  }
   function mountEhr(host, item, opts) {
     host.textContent = '';
     var ehr = item && item.ehr;
@@ -348,8 +358,8 @@
       body.textContent = '';
       var t = tabs.filter(function (x) { return x.id === id; })[0];
       if (!t) return;
-      if (t.paragraphs) t.paragraphs.forEach(function (p) { body.appendChild(h('p', { class: 'ngn-ehr-p', text: p })); });
-      if (t.items) body.appendChild(h('ul', { class: 'ngn-ehr-list' }, t.items.map(function (x) { return h('li', { text: x }); })));
+      if (t.paragraphs) t.paragraphs.forEach(function (p) { body.appendChild(h('p', { class: 'ngn-ehr-p', text: withF(p) })); });
+      if (t.items) body.appendChild(h('ul', { class: 'ngn-ehr-list' }, t.items.map(function (x) { return h('li', { text: withF(x) }); })));
       if (t.columns && t.rows) body.appendChild(tableEl(t.columns, t.rows, 'ngn-ehr-table'));
     }
     tabs.forEach(function (t) {
@@ -363,7 +373,11 @@
   function tableEl(columns, rows, cls) {
     var thead = h('thead', null, h('tr', null, columns.map(function (c) { return h('th', { scope: 'col', text: str(c) }); })));
     var tbody = h('tbody', null, rows.map(function (row) {
-      return h('tr', null, row.map(function (c, i) { return h(i === 0 ? 'th' : 'td', i === 0 ? { scope: 'row', text: str(isObj(c) ? c.text : c) } : { text: str(isObj(c) ? c.text : c) }); }));
+      return h('tr', null, row.map(function (c, i) {
+        var txt = str(isObj(c) ? c.text : c);
+        if (cls === 'ngn-ehr-table' && i > 0) txt = withF(txt, /^temp/i.test(str(columns[i])) && !/F\)?\s*$/.test(str(columns[i])));
+        return h(i === 0 ? 'th' : 'td', i === 0 ? { scope: 'row', text: txt } : { text: txt });
+      }));
     }));
     return h('div', { class: 'ngn-table-wrap' }, h('table', { class: cls }, thead, tbody));
   }
