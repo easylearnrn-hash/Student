@@ -690,6 +690,29 @@ body.invert-read .title-menu-btn:hover { background: #fdf3d0; color: #6b4e0a; }
 .ti-old .ti-stem, .ti-old .ti-opt { opacity:0.8; }
 .ti-people { margin:8px 0 0; font-size:12.5px; line-height:1.6; color:#94a3b8; }
 .ti-empty { padding:48px 12px; text-align:center; color:#64748b; font-size:14px; }
+.ti-qopen { cursor:pointer; border-radius:10px; margin:0 -8px 4px; padding:4px 8px; transition:background .15s; }
+.ti-qopen:hover, .ti-qopen:focus-visible { background:rgba(201,168,76,0.08); outline:none; }
+.ti-openhint { margin:2px 0 6px; font-size:11.5px; font-weight:700; letter-spacing:.04em; color:var(--gold-primary); opacity:.85; }
+.ti-ngn { display:inline-block; margin-right:8px; padding:2px 8px; border-radius:6px; border:1px solid rgba(167,139,250,0.55); background:rgba(167,139,250,0.16); color:#c4b5fd; font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; vertical-align:middle; }
+/* Question sample popup: looks like the question box in the real test */
+#inboxQuestionModal { z-index:10001; }
+#inboxQuestionModal .gh-modal-box { max-width:920px; }
+#inboxQuestionModal .iq-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+#inboxQuestionModal .iq-case { margin:0 0 10px; font-size:12px; font-weight:800; letter-spacing:.05em; text-transform:uppercase; color:var(--gold-primary); }
+#inboxQuestionModal .question-stem { margin-bottom:20px; }
+#inboxQuestionModal .options-container { margin-bottom:12px; }
+#inboxQuestionModal .option { cursor:default; }
+#inboxQuestionModal .iq-key { margin:16px 0 0; padding:16px 18px; border-radius:12px; border:1.5px solid rgba(16,185,129,0.4); background:rgba(16,185,129,0.08); color:#d1fae5; font-size:15px; font-weight:500; }
+#inboxQuestionModal .iq-key-title { margin-bottom:8px; font-size:12px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:#6ee7b7; }
+#inboxQuestionModal .iq-foot { display:flex; justify-content:flex-end; gap:10px; margin-top:18px; }
+body.invert-read #inboxQuestionModal .gh-modal-box { background:#ffffff; border-color:#94a3b8; }
+body.invert-read #inboxQuestionModal .gh-modal-header { border-color:#cbd5e1; }
+body.invert-read #inboxQuestionModal .gh-modal-title { color:#0f172a; }
+body.invert-read #inboxQuestionModal .gh-modal-subtitle { color:#475569; }
+body.invert-read #inboxQuestionModal .gh-modal-close { color:#334155; }
+body.invert-read #inboxQuestionModal .iq-key { background:#dcfce7; border-color:#15803d; color:#14532d; }
+body.invert-read #inboxQuestionModal .iq-key-title { color:#166534; }
+body.invert-read #inboxQuestionModal .ti-btn.ti-ghost { color:#334155; border-color:#94a3b8; }
 
 .flag-btn {
   padding: 8px 14px;
@@ -6011,6 +6034,22 @@ body.invert-read .end-test-btn.confirming { background: #fef3c7; border-color: #
       <button class="gh-modal-close" onclick="closeTeacherInbox()" aria-label="Close">&times;</button>
     </div>
     <div id="teacherInboxBody" class="gh-modal-body"></div>
+  </div>
+</div>
+
+<!-- ADMIN INBOX: the flagged / asked question shown as a sample, the way it appears in the test -->
+<div id="inboxQuestionModal" class="gh-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="inboxQuestionTitle"
+     onclick="if(event.target===this)closeInboxQuestion()">
+  <div class="gh-modal-box">
+    <div class="gh-modal-header">
+      <div class="gh-modal-header-left">
+        <div class="gh-modal-eyebrow">Question sample</div>
+        <h2 class="gh-modal-title" id="inboxQuestionTitle">Question</h2>
+        <div class="gh-modal-subtitle" id="inboxQuestionSubtitle"></div>
+      </div>
+      <button class="gh-modal-close" onclick="closeInboxQuestion()" aria-label="Close">&times;</button>
+    </div>
+    <div id="inboxQuestionBody" class="gh-modal-body"></div>
   </div>
 </div>
 
@@ -12345,14 +12384,16 @@ async function inboxLoadCurrentQuestions(ids) {
   const list = [...new Set((ids || []).map(Number).filter(Number.isInteger))];
   if (!list.length || !db) return out;
   try {
+    const ngnOn = await ngnProbe();
     for (let i = 0; i < list.length; i += 150) {
-      const { data } = await db.from('test_questions').select('id, question_stem, options, correct_answer').in('id', list.slice(i, i + 150));
+      const { data } = await db.from('test_questions').select(ngnOn ? 'id, question_stem, options, correct_answer, question_format, ngn_type' : 'id, question_stem, options, correct_answer').in('id', list.slice(i, i + 150));
       (data || []).forEach(q => {
         const correct = parseCorrectAnswer(q.correct_answer).map(String);
         let opts = q.options;
         if (typeof opts === 'string') { try { opts = JSON.parse(opts); } catch (e) { opts = []; } }
         out.set(Number(q.id), {
           question_text: q.question_stem || '',
+          ngn_type: q.question_format === 'ngn' ? (q.ngn_type || 'ngn') : '',
           options: (Array.isArray(opts) ? opts : []).map(o => ({ text: String(o.text || ''), correct: correct.includes(String(o.id)) }))
         });
       });
@@ -12368,20 +12409,130 @@ function inboxSameQuestion(a, b) {
 }
 
 function inboxQuestionCardHtml(r) {
-  const cur = INBOX.current && INBOX.current.get(Number(r.question_id));
-  if (!cur || inboxSameQuestion(r, cur)) return inboxQuestionHtml(r);
+  const qid = Number(r.question_id);
+  const cur = INBOX.current && INBOX.current.get(qid);
+  if (!cur) return inboxQuestionHtml(r, qid);
+  if (inboxSameQuestion(r, cur)) return inboxQuestionHtml({ ...r, ngn_type: cur.ngn_type }, qid);
   return `<div class="ti-updated">This question was edited after it was flagged. The current version is shown below.</div>`
-    + inboxQuestionHtml({ topic_name: r.topic_name, question_text: cur.question_text, options: cur.options })
+    + inboxQuestionHtml({ topic_name: r.topic_name, question_text: cur.question_text, options: cur.options, ngn_type: cur.ngn_type }, qid)
     + `<details class="ti-old"><summary>Show the version the student saw</summary>${inboxQuestionHtml({ question_text: r.question_text, options: r.options })}</details>`;
 }
 
-function inboxQuestionHtml(r) {
+// With a question id the stem and choices are one clickable block that opens the question sample.
+function inboxQuestionHtml(r, qid) {
   const opts = Array.isArray(r.options) ? r.options : [];
+  const open = Number.isInteger(qid);
+  const body = `
+    <div class="ti-stem">${r.ngn_type ? '<span class="ti-ngn">NGN</span>' : ''}${stemHtml(r.question_text || '(question text unavailable)')}</div>
+    ${opts.map(o => `<div class="ti-opt${o.correct ? ' ti-correct' : ''}">${optionTextHtml(o.text)}${o.correct ? ' &nbsp;✓' : ''}</div>`).join('')}`;
   return `
     ${r.topic_name ? `<div class="ti-meta"><span>${escapeHtml(cleanTopicLabel(r.topic_name))}</span></div>` : ''}
-    <div class="ti-stem">${stemHtml(r.question_text || '(question text unavailable)')}</div>
-    ${opts.map(o => `<div class="ti-opt${o.correct ? ' ti-correct' : ''}">${optionTextHtml(o.text)}${o.correct ? ' &nbsp;✓' : ''}</div>`).join('')}`;
+    ${open ? `<div class="ti-qopen" role="button" tabindex="0" data-open-q="${qid}" title="Open the question as it appears in the test">
+      <div class="ti-openhint">Click to open the question as students see it</div>${body}</div>` : body}`;
 }
+
+const INBOX_PREVIEW = { row: null, token: 0 };
+
+function closeInboxQuestion() {
+  document.getElementById('inboxQuestionModal').classList.remove('open');
+  document.getElementById('inboxQuestionBody').replaceChildren();
+  INBOX_PREVIEW.row = null;
+  INBOX_PREVIEW.token++;
+}
+
+async function inboxOpenQuestion(qid) {
+  qid = Number(qid);
+  if (!Number.isInteger(qid)) return;
+  const modal = document.getElementById('inboxQuestionModal');
+  const body = document.getElementById('inboxQuestionBody');
+  const token = ++INBOX_PREVIEW.token;
+  document.getElementById('inboxQuestionTitle').textContent = 'Question #' + qid;
+  document.getElementById('inboxQuestionSubtitle').textContent = '';
+  body.innerHTML = '<div class="ti-empty">Loading…</div>';
+  modal.classList.add('open');
+  try {
+    await ngnProbe();
+    const { data, error } = await db.from('test_questions').select(questionColumns()).eq('id', qid).maybeSingle();
+    if (token !== INBOX_PREVIEW.token) return;
+    if (error) throw error;
+    if (!data) { body.innerHTML = '<div class="ti-empty">This question no longer exists in the question bank.</div>'; return; }
+    INBOX_PREVIEW.row = parseQuestionRow(data);
+    inboxRenderQuestion(false);
+  } catch (e) {
+    if (token !== INBOX_PREVIEW.token) return;
+    console.warn('Inbox: could not open the question:', e && e.message);
+    body.innerHTML = '<div class="ti-empty">Could not load the question. Check your connection and try again.</div>';
+  }
+}
+
+// Same markup and classes as the question box in the test. "Show answer" fills in the correct answer and the rationale.
+function inboxRenderQuestion(showKey) {
+  const q = INBOX_PREVIEW.row;
+  const body = document.getElementById('inboxQuestionBody');
+  if (!q) return;
+  const ngn = isNgnQuestion(q);
+  const sub = [];
+  if (q.category) sub.push(cleanTopicLabel(q.category));
+  if (ngn && q.caseId && q.caseStep) sub.push('Case study step ' + q.caseStep);
+  document.getElementById('inboxQuestionSubtitle').textContent = sub.join(' · ');
+  const badge = ngn ? 'NGN · ' + NGN.typeLabel(q.ngn) : (q.multi ? 'Multiple Answer' : 'Single Answer');
+  body.innerHTML = `
+    <div class="iq-head"><div class="question-type-badge${ngn || q.multi ? ' multi' : ''}">${escapeHtml(badge)}</div></div>
+    ${ngn && q.caseId ? `<div class="iq-case">${escapeHtml((q.ngn.case && q.ngn.case.title) || 'Unfolding case study')}${q.caseStep ? ' · Step ' + escapeHtml(String(q.caseStep)) : ''}</div>` : ''}
+    <div data-iq-ehr style="display:none"></div>
+    <div class="question-stem">${stemHtml(q.stem || '')}</div>
+    <div class="options-container" data-iq-options></div>
+    <div data-iq-key></div>
+    <div class="iq-foot">
+      <button type="button" class="ti-btn ti-ghost" data-iq-toggle>${showKey ? 'Hide answer' : 'Show answer'}</button>
+      <button type="button" class="ti-btn" onclick="closeInboxQuestion()">Close</button>
+    </div>`;
+  body.querySelector('[data-iq-toggle]').onclick = () => inboxRenderQuestion(!showKey);
+  const opts = body.querySelector('[data-iq-options]');
+  const keyHost = body.querySelector('[data-iq-key]');
+  const keyBox = inner => {
+    const box = document.createElement('div');
+    box.className = 'iq-key';
+    box.innerHTML = '<div class="iq-key-title">Correct answer and rationale</div>';
+    box.appendChild(inner);
+    return box;
+  };
+  if (ngn) {
+    const ehr = body.querySelector('[data-iq-ehr]');
+    ehr.style.display = '';
+    NGN.mountEhr(ehr, q.ngn, { key: 'iq' + q.id });
+    NGN.mount(opts, q.ngn, { seed: String(q.id), answer: showKey ? NGN.answerKey(q.ngn) : null, locked: showKey });
+    if (q.ngn.instruction) opts.insertBefore(Object.assign(document.createElement('div'), { className: 'ngn-instruction', textContent: q.ngn.instruction }), opts.firstChild);
+    if (showKey) keyHost.appendChild(NGN.reviewNode(q.ngn, NGN.answerKey(q.ngn), { keyOnly: true, seed: String(q.id) }));
+    return;
+  }
+  const correct = (q.correct || []).map(String);
+  (q.options || []).forEach((o, i) => {
+    const isOk = showKey && correct.includes(String(o.id));
+    const row = document.createElement('div');
+    row.className = 'option' + (isOk ? ' correct' : '');
+    row.innerHTML = `<span class="option-letter">${String.fromCharCode(65 + i)}</span><span class="option-text">${optionTextHtml(o.text)}</span>`;
+    opts.appendChild(row);
+  });
+  if (showKey) {
+    const rat = revealRationaleRowsHtml(q.rationale, q.options || [], correct, false);
+    const inner = document.createElement('div');
+    inner.innerHTML = rat || (q.rationale ? `<div style="line-height:1.7">${escapeHtml(q.rationale)}</div>` : '<div>No rationale has been written for this question.</div>');
+    keyHost.appendChild(keyBox(inner));
+  }
+}
+
+document.getElementById('teacherInboxBody').addEventListener('click', e => {
+  const t = e.target.closest('[data-open-q]');
+  if (t) inboxOpenQuestion(t.getAttribute('data-open-q'));
+});
+document.getElementById('teacherInboxBody').addEventListener('keydown', e => {
+  const t = e.target.closest && e.target.closest('[data-open-q]');
+  if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); inboxOpenQuestion(t.getAttribute('data-open-q')); }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('inboxQuestionModal').classList.contains('open')) { e.stopPropagation(); closeInboxQuestion(); }
+}, true);
 
 async function openTeacherInbox(mode) {
   // Re-check on every open; the database also enforces this with row-level security.
