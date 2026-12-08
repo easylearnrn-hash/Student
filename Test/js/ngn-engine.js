@@ -564,11 +564,50 @@
     var st = ctx.state.locked ? (ctx.marks()[key] || 'neutral') : null;
     row.classList.toggle('selected', on && !ctx.state.locked);
     row.classList.toggle('disabled', !!ctx.state.locked);
+    row.classList.toggle('eliminated', !!(ctx.elim && ctx.elim[key]) && !ctx.state.locked);
     ['correct', 'incorrect', 'missed'].forEach(function (c) { row.classList.toggle(c, st === c); });
     row.setAttribute('aria-checked', on ? 'true' : 'false');
     var tag = row.querySelector('.option-tag'), info = st ? tagInfo(st, ctx.method) : null;
     tag.className = 'option-tag' + (info ? ' ' + info[0] : '');
     tag.textContent = info ? info[1] : '';
+  }
+
+  // Cross out wrong answers exactly like regular questions: press and hold a row for half a second to scratch it off,
+  // hold again to bring it back. A tap on a crossed-out row only removes the cross-out. Saved with the session by the page.
+  var HOLD_MS = 500;
+  function setElim(ctx, key, on, row) {
+    if (on) ctx.elim[key] = true; else delete ctx.elim[key];
+    row.classList.toggle('eliminated', on);
+    if (ctx.onEliminate) ctx.onEliminate(key, on, Object.keys(ctx.elim));
+  }
+  function attachCross(row, key, ctx, deselect) {
+    var timer = null, sx = 0, sy = 0;
+    function cancel() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      row.classList.remove('holding');
+      if (row._lp) setTimeout(function () { row._lp = false; }, 600);
+    }
+    row.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || ctx.state.locked) return;
+      row._lp = false; sx = e.clientX; sy = e.clientY;
+      row.classList.add('holding');
+      timer = setTimeout(function () {
+        timer = null; row.classList.remove('holding'); row._lp = true;
+        var on = !ctx.elim[key];
+        setElim(ctx, key, on, row);
+        if (on && deselect) deselect();
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, HOLD_MS);
+    });
+    row.addEventListener('pointermove', function (e) { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel(); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (t) { row.addEventListener(t, cancel); });
+    row.addEventListener('contextmenu', function (e) { if (timer || row._lp) e.preventDefault(); });
+  }
+  // Returns true when the click was only a long press or a tap on a crossed-out row (so the answer must not toggle)
+  function crossedOutTap(row, key, ctx) {
+    if (row._lp) { row._lp = false; return true; }
+    if (ctx.elim[key]) { setElim(ctx, key, false, row); return true; }
+    return false;
   }
 
   // sata + select_n
@@ -584,6 +623,7 @@
       var row = optionRow('o:' + o.id, String.fromCharCode(65 + i), o.text);
       function toggle() {
         if (ctx.state.locked) return;
+        if (crossedOutTap(row, 'o:' + o.id, ctx)) return;
         var cur = asArr(ctx.state.ans), id = str(o.id), at = cur.indexOf(id);
         if (at >= 0) cur.splice(at, 1);
         else {
@@ -595,6 +635,10 @@
       }
       row.addEventListener('click', toggle);
       row.addEventListener('keydown', function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(); } });
+      attachCross(row, 'o:' + o.id, ctx, function () {
+        var cur = asArr(ctx.state.ans), at = cur.indexOf(str(o.id));
+        if (at >= 0) { cur.splice(at, 1); msg.textContent = ''; ctx.commit(cur); refresh(); }
+      });
       rows[o.id] = row; list.appendChild(row);
     });
     function refresh() {
@@ -667,6 +711,7 @@
         var row = optionRow(key, String.fromCharCode(65 + i), o.text);
         function toggle() {
           if (ctx.state.locked) return;
+          if (crossedOutTap(row, key, ctx)) return;
           var ans = isObj(ctx.state.ans) ? Object.assign({}, ctx.state.ans) : {};
           var cur = asArr(ans[g.id]), at = cur.indexOf(str(o.id));
           if (at >= 0) cur.splice(at, 1); else cur.push(str(o.id));
@@ -675,6 +720,14 @@
         }
         row.addEventListener('click', toggle);
         row.addEventListener('keydown', function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(); } });
+        attachCross(row, key, ctx, function () {
+          var ans = isObj(ctx.state.ans) ? Object.assign({}, ctx.state.ans) : {};
+          var cur = asArr(ans[g.id]), at = cur.indexOf(str(o.id));
+          if (at < 0) return;
+          cur.splice(at, 1);
+          if (cur.length) ans[g.id] = cur; else delete ans[g.id];
+          ctx.commit(ans); refresh();
+        });
         rows[key] = { row: row, g: g.id, id: str(o.id) };
         box.appendChild(row);
       });
@@ -892,6 +945,7 @@
     var cachedMarks = null, cachedFor = null;
     var ctx = {
       r: r, seed: str(opts.seed || r.type), state: state,
+      elim: {}, onEliminate: opts.onEliminate || null,
       commit: function (a) { state.ans = a; cachedMarks = null; if (opts.onChange) opts.onChange(JSON.parse(JSON.stringify(a))); },
       marks: function () {
         var sig = JSON.stringify(state.ans);
@@ -899,11 +953,13 @@
         return cachedMarks;
       }
     };
+    (Array.isArray(opts.eliminated) ? opts.eliminated : []).forEach(function (k) { ctx.elim[String(k)] = true; });
     var w = make(ctx);
     host.classList.toggle('ngn-locked', state.locked);
     host.appendChild(w.el);
     return {
       getAnswer: function () { return state.ans; },
+      getEliminated: function () { return Object.keys(ctx.elim); },
       setAnswer: function (a) { state.ans = a; cachedMarks = null; w.refresh(); },
       lock: function () { state.locked = true; cachedMarks = null; host.classList.add('ngn-locked'); w.refresh(); },
       unlock: function () { state.locked = false; cachedMarks = null; host.classList.remove('ngn-locked'); w.refresh(); }
@@ -1136,6 +1192,9 @@
     'html.ngn-standalone .ngn-scope .option.selected{background:rgba(201,168,76,.1);border-color:#c9a84c;box-shadow:0 4px 16px rgba(201,168,76,.15)}',
     'html.ngn-standalone .ngn-scope .option.correct{background:rgba(16,185,129,.1);border-color:#10b981}html.ngn-standalone .ngn-scope .option.incorrect{background:rgba(239,68,68,.1);border-color:#ef4444}',
     'html.ngn-standalone .ngn-scope .option.missed{background:rgba(245,158,11,.1);border:1.5px dashed #f59e0b}',
+    'html.ngn-standalone .ngn-scope .option.holding::before{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,rgba(239,68,68,.2),rgba(239,68,68,.06));transform-origin:left center;animation:ngnHold .5s linear forwards;pointer-events:none}@keyframes ngnHold{from{transform:scaleX(0)}to{transform:scaleX(1)}}',
+    'html.ngn-standalone .ngn-scope .option.eliminated{background:rgba(2,6,23,.35);border-color:rgba(239,68,68,.32);box-shadow:none}html.ngn-standalone .ngn-scope .option.eliminated .option-text{color:#64748b}html.ngn-standalone .ngn-scope .option.eliminated .option-letter{opacity:.5}',
+    'html.ngn-standalone .ngn-scope .option.eliminated::after{content:"";position:absolute;left:8px;right:8px;top:50%;height:2px;margin-top:-1px;border-radius:2px;background:linear-gradient(90deg,rgba(239,68,68,.15),rgba(239,68,68,.9) 6%,rgba(239,68,68,.9) 94%,rgba(239,68,68,.15));pointer-events:none}',
     'html.ngn-standalone .ngn-scope .option.disabled{pointer-events:none;opacity:.7}html.ngn-standalone .ngn-scope .option.disabled.correct,html.ngn-standalone .ngn-scope .option.disabled.incorrect,html.ngn-standalone .ngn-scope .option.disabled.missed{opacity:1}',
     'html.ngn-standalone .ngn-scope .option-letter{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:28px;border-radius:7px;background:rgba(255,255,255,.05);border:1.5px solid #334155;color:#94a3b8;font-size:13px;font-weight:800;pointer-events:none}',
     'html.ngn-standalone .ngn-scope .option.selected .option-letter{background:rgba(201,168,76,.18);border-color:#c9a84c;color:#d4b56a}html.ngn-standalone .ngn-scope .option.correct .option-letter{background:rgba(16,185,129,.18);border-color:#10b981;color:#34d399}html.ngn-standalone .ngn-scope .option.incorrect .option-letter{background:rgba(239,68,68,.18);border-color:#ef4444;color:#f87171}',
