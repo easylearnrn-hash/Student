@@ -154,7 +154,7 @@
         key: 'blank:' + b.id, label: b.label, status: status, earned: ok ? 1 : 0,
         mine: chosenOpt ? str(chosenOpt.text) : '', correctText: correctOpt ? str(correctOpt.text) : '',
         sub: poolOf(b).map(function (o) {
-          return { text: str(o.text), correct: str(o.id) === b.correct, chosen: str(o.id) === chosen, rationale: str(o.rationale) };
+          return { id: str(o.id), text: str(o.text), correct: str(o.id) === b.correct, chosen: str(o.id) === chosen, rationale: str(o.rationale) };
         })
       });
     });
@@ -293,7 +293,7 @@
     s.poolReview = (r.pool || []).map(function (p) {
       var id = str(p.id);
       return {
-        text: str(p.text), rationale: str(p.rationale),
+        id: id, text: str(p.text), rationale: str(p.rationale),
         correctFor: (r.blanks || []).filter(function (b) { return str(b.correct) === id; }).map(function (b) { return str(b.label || ('Blank ' + b.id)); }),
         chosenIn: (r.blanks || []).filter(function (b) { return str(ans[b.id]) === id; }).map(function (b) { return str(b.label || ('Blank ' + b.id)); })
       };
@@ -970,10 +970,61 @@
       why ? h('div', { class: 'fb-opt-why', text: why }) : null);
   }
 
+  // The widgets shuffle their choices with a per-question seed. The review must list them in that same order, so the
+  // letters and the position of every rationale match what the student saw on screen (same as regular questions).
+  function reviewOrder(r, s, seed) {
+    if (!r || seed === undefined || seed === null || seed === '') return;
+    seed = str(seed);
+    function rankMap(list, sd) {
+      var m = {}; shuffled(list || [], sd).forEach(function (o, i) { m[str(o.id)] = i; }); return m;
+    }
+    function byRank(arr, rankOf) {
+      return arr.map(function (x, i) { return { x: x, i: i, k: rankOf(x) }; })
+        .sort(function (a, b) { return (a.k - b.k) || (a.i - b.i); }).map(function (e) { return e.x; });
+    }
+    var type = r.type;
+    if (type === 'sata' || type === 'select_n') {
+      var ro = rankMap(r.options, seed + ':o');
+      s.units = byRank(s.units, function (u) { return ro[u.key.slice(2)]; });
+    } else if (type === 'grouping') {
+      var gi = {}, gr = {};
+      (r.groups || []).forEach(function (g, i) { gi[str(g.id)] = i; gr[str(g.id)] = rankMap(g.options, seed + ':g' + g.id); });
+      s.units = byRank(s.units, function (u) {
+        var p = u.key.split(':'); // g:<groupId>:<optionId>
+        return (gi[p[1]] || 0) * 1000 + (gr[p[1]] ? gr[p[1]][p[2]] : 0);
+      });
+    } else if (type === 'bowtie') {
+      var pools = { a: 'actions', c: 'conditions', p: 'parameters' }, pr = {};
+      ['actions', 'conditions', 'parameters'].forEach(function (pool) { pr[pool] = rankMap(r[pool], seed + ':' + pool); });
+      s.units = byRank(s.units, function (u) {
+        var pool = pools[u.key.charAt(0)];
+        return ['actions', 'conditions', 'parameters'].indexOf(pool) * 1000 + (pr[pool][u.key.slice(2)] || 0);
+      });
+    } else if (type === 'dd_cloze' || type === 'dd_table' || type === 'dd_rationale') {
+      var blanks = {}, shown = [];
+      (r.blanks || []).forEach(function (b) { blanks[str(b.id)] = rankMap(b.options, seed + ':b' + b.id); });
+      // blanks appear in the sentence / table in reading order, which can differ from the order they are listed in the data
+      if (type === 'dd_table') {
+        (r.rows || []).forEach(function (row) { (row || []).forEach(function (c) { if (isObj(c) && c.blank !== undefined) shown.push(str(c.blank)); }); });
+      } else {
+        str(r.template).replace(/\{\{\s*([^}\s]+)\s*\}\}/g, function (m, id) { shown.push(str(id)); return m; });
+      }
+      if (shown.length === s.units.length) s.units = byRank(s.units, function (u) { return shown.indexOf(u.key.replace('blank:', '')); });
+      s.units.forEach(function (u) {
+        var rm = blanks[u.key.replace('blank:', '')];
+        if (u.sub && rm) u.sub = byRank(u.sub, function (o) { return rm[o.id]; });
+      });
+    } else if (type === 'dnd_cloze' || type === 'dnd_rationale') {
+      var rp = rankMap(r.pool, seed + ':pool');
+      if (s.poolReview) s.poolReview = byRank(s.poolReview, function (p) { return rp[p.id]; });
+    }
+  }
+
   // Score panel (unless keyOnly), then a rationale for every choice, cell and finding, then the key principle
   function reviewNode(item, ans, opts) {
     opts = opts || {};
     var r = resolve(item), s = score(item, ans), keyOnly = !!opts.keyOnly; // keyOnly: answer-key view, no points panel
+    reviewOrder(r, s, opts.seed);
     var root = h('div', { class: 'ngn-review ngn-scope' });
     if (!keyOnly) root.appendChild(pointsPanel(item, s));
 
