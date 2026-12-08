@@ -1354,7 +1354,7 @@
     '.ngn-step-banner .ngn-step-case{font-weight:800;color:var(--n-gold);letter-spacing:.05em;text-transform:uppercase;font-size:.78em}.ngn-step-banner .ngn-step-name{font-weight:700}',
     '.ngn-step-dots{display:flex;gap:5px;margin-left:auto}.ngn-step-dots i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--n-gold);display:inline-block}.ngn-step-dots i.done{background:var(--n-gold)}.ngn-step-dots i.now{background:var(--n-gold);box-shadow:0 0 0 3px rgba(201,168,76,.35)}',
     '.ngn-instruction{font-weight:700;color:var(--n-gold);font-size:.9em;margin:0 0 10px}'
-  ].join('\n');
+  ].join('\n').replace(/body\.invert-read #teacherAnswerPanel ([^,{]*)/g, 'body.invert-read #teacherAnswerPanel $1,body.invert-read #inboxQuestionModal $1');
 
   function injectCss() {
     if (typeof document === 'undefined' || document.getElementById('ngn-engine-css')) return;
