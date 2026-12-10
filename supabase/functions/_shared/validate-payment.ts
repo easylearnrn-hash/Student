@@ -126,10 +126,6 @@ export function evaluatePayment(ds: Dataset, req: PaymentRequest, todayISO: stri
       if (student.allow_partial_payment !== true) {
         return reject('partial_not_allowed', 'Partial payment is not enabled for this account. Please pay the full balance or contact your administrator.');
       }
-      // Students with partial payment enabled have no $300 debt limit; only a manual admin block forces full payment.
-      if (student.portal_blocked === true) {
-        return reject('full_payment_required', 'This account must pay the full balance to regain access.');
-      }
     }
   }
 
