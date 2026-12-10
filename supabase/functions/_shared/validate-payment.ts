@@ -25,8 +25,6 @@ import {
   secondaryGroupOf,
 } from './unpaid.ts';
 
-export const DEBT_LOCK_LIMIT = 300;
-
 export interface PaymentRequest {
   studentId: string | number;
   subtotal: number;
@@ -128,11 +126,8 @@ export function evaluatePayment(ds: Dataset, req: PaymentRequest, todayISO: stri
       if (student.allow_partial_payment !== true) {
         return reject('partial_not_allowed', 'Partial payment is not enabled for this account. Please pay the full balance or contact your administrator.');
       }
-      const totalOwedCents = [
-        ...owedDates.map((d) => Math.max(0, priceCents - (partialCents.get(partialKey(d, '')) || 0))),
-        ...owedSecondaryDates.map((d) => Math.max(0, priceCents - (partialCents.get(partialKey(d, secondaryCode)) || 0))),
-      ].reduce((sum, c) => sum + c, 0);
-      if (student.portal_blocked === true || totalOwedCents / 100 > DEBT_LOCK_LIMIT) {
+      // Students with partial payment enabled have no $300 debt limit; only a manual admin block forces full payment.
+      if (student.portal_blocked === true) {
         return reject('full_payment_required', 'This account must pay the full balance to regain access.');
       }
     }
