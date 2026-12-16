@@ -542,7 +542,14 @@
     if (max && s.length > max) s = s.slice(0, max - 1).trim() + '\u2026';
     return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/</g, '\\3c ') + '"';
   }
-  function _layout(opts) { return PRINT_LAYOUTS[(opts && opts.layout) || 'A4'] || PRINT_LAYOUTS.A4; }
+  /* Browsers without page-margin boxes (Safari, Firefox) print through Paged.js, which draws fixed-size
+     pages. Safari scales each one to the paper width and crops whatever is left below, so an A4 page on
+     US Letter paper loses its bottom strip and footer. A Letter-shaped portrait page fits either paper. */
+  var PAGED_PORTRAIT = { size: 'letter portrait', w: 215.9, h: 279.4 };
+  function _layout(opts) {
+    var L = PRINT_LAYOUTS[(opts && opts.layout) || 'A4'] || PRINT_LAYOUTS.A4;
+    return (!L.landscape && !window.CSSMarginRule) ? PAGED_PORTRAIT : L;
+  }
 
   function printPageCss(opts) {
     opts = opts || {};
