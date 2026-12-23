@@ -5542,7 +5542,7 @@
 
           <button type="button" class="exam-hero-btn" onclick="openPracticeTests()">
             <div class="exam-hero-card">
-              <div class="exam-medallion"><img id="acnhs-medallion-logo" src="" alt="ACNHS Seal" style="width:68px;height:68px;object-fit:contain;border-radius:50%;"></div>
+              <div class="exam-medallion" style="mix-blend-mode:screen;background:none;"><video id="acnhs-medallion-logo" data-src="VIDEO/ACNHS-Seal-Medallion.mp4" aria-label="ACNHS Seal" muted playsinline preload="none" disablepictureinpicture style="display:block;width:68px;height:68px;object-fit:cover;border-radius:50%;pointer-events:none;"></video></div>
 
               <div class="exam-hero-body">
                 <p class="exam-eyebrow">NCLEX Preparation</p>
@@ -18500,9 +18500,58 @@
 <script src="Test/js/acnhs-logo-base64.js"></script>
 <script>
   (function() {
-    var img = document.getElementById('acnhs-medallion-logo');
-    if (img && window.ACNHS_LOGO_DATA_URL) {
+    var v = document.getElementById('acnhs-medallion-logo');
+    if (!v) return;
+    var triedBlob = false, gaveUp = false;
+    // Last resort: show the static seal so the medallion is never empty.
+    function showStaticSeal() {
+      if (gaveUp || !window.ACNHS_LOGO_DATA_URL) return;
+      gaveUp = true;
+      var img = document.createElement('img');
+      img.id = 'acnhs-medallion-logo';
       img.src = window.ACNHS_LOGO_DATA_URL;
+      img.alt = 'ACNHS Seal';
+      img.style.cssText = 'width:68px;height:68px;object-fit:contain;border-radius:50%;';
+      v.replaceWith(img);
+    }
+    // Some viewers (e.g. VS Code's built-in browser) can't stream local video files; load it whole instead.
+    function onError() {
+      if (triedBlob) return showStaticSeal();
+      triedBlob = true;
+      fetch(v.currentSrc || v.src)
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.blob(); })
+        .then(function (b) { v.src = URL.createObjectURL(b); })
+        .catch(showStaticSeal);
+    }
+    var inView = false, started = false;
+    // If autoplay is blocked (e.g. iPhone Low Power Mode), show the final frame instead of the first.
+    function tryPlay() {
+      if (!inView || document.hidden || v.ended || gaveUp || !started) return;
+      var p = v.play();
+      if (p && p.catch) p.catch(function () { if (v.duration) v.currentTime = v.duration - 0.05; });
+    }
+    // Only download and play while the medallion is actually on screen.
+    function onView(visible) {
+      inView = visible;
+      if (visible) {
+        if (!started) { started = true; v.src = v.getAttribute('data-src'); }
+        tryPlay();
+      } else if (!v.paused) {
+        v.pause();
+      }
+    }
+    if (window.ACNHS_LOGO_DATA_URL) v.poster = window.ACNHS_LOGO_DATA_URL;
+    v.addEventListener('error', onError);
+    v.addEventListener('loadeddata', tryPlay);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { if (!v.paused) v.pause(); } else tryPlay();
+    });
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (entries) {
+        onView(entries[entries.length - 1].isIntersecting);
+      }, { threshold: 0.6 }).observe(v);
+    } else {
+      onView(true);
     }
   })();
 </script>
