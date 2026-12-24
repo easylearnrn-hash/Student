@@ -2,9 +2,10 @@
    (Safari "Never Auto-Play", iPhone Low Power Mode). Used by test.html and student-portal.html.
 
    <video data-logo-video data-src="clip.mp4" data-anim="clip.webp" poster="first-frame.jpg"
-          data-still-style="css for the still logo" [data-play-in-view] muted playsinline preload="none">
+          [data-still="still.jpg"] [data-still-style="css for the built-in seal"] [data-play-in-view] muted playsinline preload="none">
 
-   Order: video -> animated WebP of the same clip -> still logo (window.ACNHS_LOGO_DATA_URL).
+   Order: video -> animated WebP of the same clip -> still logo
+   (data-still if given, otherwise the built-in seal, window.ACNHS_LOGO_DATA_URL).
    "Reduce motion" goes straight to the still logo. */
 (function () {
   var WAIT_SECONDS = 5;
@@ -32,11 +33,22 @@
       clearInterval(watchdog);
     }
 
+    function setStill(img) {
+      function builtInSeal() {
+        img.onerror = null;
+        img.src = window.ACNHS_LOGO_DATA_URL || v.poster;
+        img.style.cssText = v.getAttribute('data-still-style') || v.style.cssText;
+      }
+      if (!v.hasAttribute('data-still')) return builtInSeal();
+      img.onerror = builtInSeal;
+      img.src = v.getAttribute('data-still');
+    }
+
     function showStill() {
       stopWatching();
       var img = new Image();
-      img.src = window.ACNHS_LOGO_DATA_URL || v.poster;
-      replaceWithImage(img, v.getAttribute('data-still-style') || v.style.cssText);
+      replaceWithImage(img, v.style.cssText);
+      setStill(img);
     }
 
     function showAnimatedImage() {
@@ -51,10 +63,7 @@
       function swap(src) {
         var anim = new Image();
         anim.onload = function () { img.src = src; };
-        anim.onerror = function () {
-          img.src = window.ACNHS_LOGO_DATA_URL || v.poster;
-          img.style.cssText = v.getAttribute('data-still-style') || v.style.cssText;
-        };
+        anim.onerror = function () { setStill(img); };
         anim.src = src;
       }
       // A fresh blob URL makes the image start from its first frame on every visit, only once fully downloaded.
