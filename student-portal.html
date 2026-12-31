@@ -17070,13 +17070,41 @@
         ctx.arc(mid, mid, radius, 0, TAU);
         ctx.fill();
       };
-      const flakeSprite = sprite(16, (ctx, mid) => disc(ctx, mid, mid, 'rgba(255, 255, 255, 0.4)'));
+      // Soft-edged flake, and a fine six-armed crystal for the few that pass close by
+      const flakeSprite = sprite(64, (ctx, mid) => {
+        const glow = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
+        glow.addColorStop(0, 'rgba(255, 255, 255, 1)');
+        glow.addColorStop(0.3, 'rgba(248, 251, 255, 0.85)');
+        glow.addColorStop(0.65, 'rgba(226, 237, 252, 0.25)');
+        glow.addColorStop(1, 'rgba(214, 230, 250, 0)');
+        disc(ctx, mid, mid, glow);
+      });
+      const crystalSprite = sprite(96, (ctx, mid) => {
+        ctx.translate(mid, mid);
+        ctx.strokeStyle = 'rgba(240, 246, 255, 0.95)';
+        ctx.lineWidth = 3.6;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = 'rgba(200, 222, 250, 0.8)';
+        ctx.shadowBlur = 5;
+        for (let arm = 0; arm < 6; arm++) {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(0, -40);
+          [[-17, 9], [-28, 7]].forEach(([y, reach]) => {
+            ctx.moveTo(-reach, y - reach);
+            ctx.lineTo(0, y);
+            ctx.lineTo(reach, y - reach);
+          });
+          ctx.stroke();
+          ctx.rotate(TAU / 6);
+        }
+      });
       const lightSprite = sprite(96, (ctx, mid) => { // glow is three times the size of the light
         disc(ctx, mid, mid, 'rgba(156, 220, 254, 0.05)');
         disc(ctx, mid, mid / 3, '#9cdcfe');
       });
 
-      const view = { w: 0, h: 0, snowScale: 1, treeW: 0, treeScale: 0 };
+      const view = { w: 0, h: 0, treeW: 0, treeScale: 0 };
       const fit = (canvas, ctx, w, h) => {
         const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
         canvas.width = Math.round(w * ratio);
@@ -17086,7 +17114,6 @@
       const resize = () => {
         view.w = snowCanvas.clientWidth;
         view.h = snowCanvas.clientHeight;
-        view.snowScale = Math.max(view.w, view.h) / UNIT;
         fit(snowCanvas, snowCtx, view.w, view.h);
 
         view.treeW = treeCanvas.clientWidth; // 0 while the tree is hidden (phones, tablets)
@@ -17102,20 +17129,54 @@
       resize();
 
       // Positions are fractions of the screen, so a resize never restarts the snow.
-      const longSide = Math.max(view.w, view.h) || 1;
-      const flakes = Array.from({ length: Math.round(DOTS * view.w * view.h / (longSide * longSide)) }, () => {
-        const radius = Math.random() * 4 + 1;
-        return { x: Math.random(), y: Math.random(), radius, speed: (Math.cos(Math.random() * DOTS) + 1 + radius / 2) * 30 };
-      });
+      // Three depths: far flakes are small, slow and faint; near ones are larger, quicker and few.
+      const between = (low, high) => low + Math.random() * (high - low);
+      const LAYERS = [
+        { share: 0.60, size: [3, 5], speed: [11, 19], alpha: [0.35, 0.6], sway: [5, 12] },
+        { share: 0.33, size: [6, 10], speed: [20, 32], alpha: [0.5, 0.8], sway: [10, 22] },
+        { share: 0.07, size: [15, 25], speed: [26, 38], alpha: [0.45, 0.7], sway: [18, 34], crystal: true }
+      ];
+      const flakeCount = Math.min(190, Math.max(55, Math.round(view.w * view.h / 8500)));
+      const flakes = LAYERS.flatMap(layer => Array.from({ length: Math.round(flakeCount * layer.share) }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        size: between(...layer.size),
+        speed: between(...layer.speed), // pixels per second
+        alpha: between(...layer.alpha),
+        sway: between(...layer.sway),
+        rhythm: TAU / between(7, 15),
+        phase: Math.random() * TAU,
+        spin: layer.crystal ? between(-0.25, 0.25) : 0,
+        crystal: !!layer.crystal
+      })));
+      let snowTime = 0;
       const drawSnow = dt => {
-        const { w, h, snowScale } = view;
+        const { w, h } = view;
+        if (!w || !h) return;
+        snowTime += dt;
+        const breeze = Math.sin(snowTime / 11) * 7; // the whole snowfall leans gently one way, then the other
         snowCtx.clearRect(0, 0, w, h);
         for (const f of flakes) {
-          f.y += f.speed * dt * snowScale / h;
-          if (f.y > 1) { f.y = 0; f.x = Math.random(); }
-          const size = f.radius * 2 * snowScale;
-          snowCtx.drawImage(flakeSprite, f.x * w - size / 2, f.y * h - size / 2, size, size);
+          f.y += f.speed * dt / h;
+          f.x += breeze * (f.speed / 30) * dt / w;
+          if (f.y * h > h + f.size) { f.y = -f.size / h; f.x = Math.random(); }
+          if (f.x < -0.04) f.x += 1.08;
+          else if (f.x > 1.04) f.x -= 1.08;
+          const swing = snowTime * f.rhythm + f.phase;
+          const x = f.x * w + Math.sin(swing) * f.sway;
+          const y = f.y * h;
+          snowCtx.globalAlpha = f.alpha * Math.min(1, Math.max(0, (h - y) / (h * 0.14))); // melts away near the bottom
+          if (f.crystal) {
+            snowCtx.save();
+            snowCtx.translate(x, y);
+            snowCtx.rotate(f.phase + snowTime * f.spin);
+            snowCtx.drawImage(crystalSprite, -f.size / 2, -f.size / 2, f.size, f.size);
+            snowCtx.restore();
+          } else {
+            snowCtx.drawImage(flakeSprite, x - f.size / 2, y - f.size / 2, f.size, f.size);
+          }
         }
+        snowCtx.globalAlpha = 1;
       };
 
       // Lights near `focus` are drawn larger. It rests above the tree and follows the pointer beside the page.
