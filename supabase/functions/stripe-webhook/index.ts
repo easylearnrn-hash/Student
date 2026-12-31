@@ -180,9 +180,11 @@ serve(async (req: Request) => {
     const for_class_dates = joinChunks('for_class_dates');
     const for_class_groups = joinChunks('for_class_groups');
     const subtotalValue = parseFloat(String(subtotal_dollars ?? ''));
+    // The recorded amount excludes card tax, but can never be more than the money actually received
+    const received = pi.amount / 100;
     const amountDollars = Number.isFinite(subtotalValue) && subtotalValue > 0
-      ? subtotalValue
-      : (pi.amount / 100);
+      ? Math.min(subtotalValue, received)
+      : received;
 
     console.log(
       `✅ PaymentIntent succeeded: ${pi.id} | student: ${student_id} | $${amountDollars} | for_class_dates: ${for_class_dates} | for_class_groups: ${for_class_groups}`,

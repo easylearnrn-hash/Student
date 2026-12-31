@@ -21,6 +21,7 @@ const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
 const SB_SERVICE_KEY = supabaseSecretKey();
 // enforce (default) = reject bad requests | log = only log them | off = skip the check.
 // To switch off in an emergency: supabase secrets set PAYMENT_VALIDATION=off
+const CARD_TAX_RATE = 0.05; // same as STRIPE_TAX_RATE in payment.html
 const PAYMENT_VALIDATION = (Deno.env.get('PAYMENT_VALIDATION') ?? 'enforce').toLowerCase();
 
 const CORS = {
@@ -151,7 +152,7 @@ serve(async (req: Request) => {
   const {
     amount_cents, currency, student_id, student_name, student_email,
     invoice_ref, group_name, for_class, for_class_dates, for_class_groups, class_group,
-    subtotal_dollars, tax_dollars, tax_rate,
+    subtotal_dollars,
   } = body;
 
   if (!amount_cents || amount_cents < 50) {
@@ -161,18 +162,18 @@ serve(async (req: Request) => {
     );
   }
 
-  // Guard against malformed client payloads: when subtotal+tax are provided,
-  // they must reconcile with amount_cents (allow 1-cent rounding drift).
+  // The charge must be the class total plus card tax, worked out here. Otherwise a small charge could be sent
+  // with a large subtotal, and the subtotal is what gets recorded as paid.
   const subtotalNumber = Number(subtotal_dollars);
-  const taxNumber = Number(tax_dollars);
-  if (Number.isFinite(subtotalNumber) && Number.isFinite(taxNumber)) {
-    const expectedCents = Math.round((subtotalNumber + taxNumber) * 100);
-    if (Math.abs(expectedCents - Number(amount_cents)) > 1) {
-      return new Response(
-        JSON.stringify({ error: 'Payment amount mismatch. Please refresh and try again.' }),
-        { status: 400, headers: { ...CORS, 'Content-Type': 'application/json' } },
-      );
-    }
+  const expectedTax = Math.round(subtotalNumber * CARD_TAX_RATE * 100) / 100;
+  const expectedCents = Math.round((subtotalNumber + expectedTax) * 100);
+  const currencyOk = String(currency || 'usd').toLowerCase() === 'usd';
+  if (!currencyOk || !Number.isInteger(amount_cents) || !(subtotalNumber > 0) || Math.abs(expectedCents - amount_cents) > 1) {
+    console.warn(`⛔ Payment amount rejected: charge=${amount_cents} subtotal=${subtotal_dollars} currency=${currency} student=${student_id}`);
+    return new Response(
+      JSON.stringify({ error: 'Payment amount mismatch. Please refresh and try again.' }),
+      { status: 400, headers: { ...CORS, 'Content-Type': 'application/json' } },
+    );
   }
 
   // ── Build human-readable description ──────────────────────────────────────
@@ -254,7 +255,7 @@ serve(async (req: Request) => {
   const paymentDate = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
   const stripeBody = new URLSearchParams({
     amount                            : String(amount_cents),
-    currency                          : (currency || 'usd').toLowerCase(),
+    currency                          : 'usd',
     'automatic_payment_methods[enabled]': 'true',
     description                       : description,
     'metadata[arnoma_student_id]'     : student_id       || '',
@@ -265,8 +266,8 @@ serve(async (req: Request) => {
     'metadata[payment_date]'          : paymentDate,
     'metadata[class_count]'           : String(classDatesArr.length || 1),
     'metadata[subtotal_dollars]'      : Number.isFinite(subtotal_dollars) ? String(subtotal_dollars) : '',
-    'metadata[tax_dollars]'           : Number.isFinite(tax_dollars) ? String(tax_dollars) : '',
-    'metadata[tax_rate]'              : Number.isFinite(tax_rate) ? String(tax_rate) : '',
+    'metadata[tax_dollars]'           : String(expectedTax),
+    'metadata[tax_rate]'              : String(CARD_TAX_RATE),
     // Only set when this payment is for a one-time class in a DIFFERENT group
     // than the student's own home group (Calendar-NEW cross-group add).
     'metadata[class_group]'           : class_group      || classGroupsArr[0] || '',

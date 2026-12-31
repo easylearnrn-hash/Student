@@ -3464,6 +3464,14 @@
   const SUPABASE_ANON_KEY = 'sb_publishable_PfyiA_2rwiLKDgQQbNKheg_L1o6m7XC';
 
       let supabaseClient = null;
+
+      // send-email only answers a signed-in administrator
+      async function adminAuthHeader() {
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session) throw new Error('Your admin session has expired. Please sign in again.');
+        return `Bearer ${session.access_token}`;
+      }
+
       let students = [];
       let groupScheduleMap = {}; // groupCode -> classes per week
       let filteredStudents = [];
@@ -4585,7 +4593,7 @@
               </div>
               <div class="identity-section">
                 <div class="profile-label">STUDENT PROFILE</div>
-                <div class="student-name" title="${student.name}">${student.name}</div>
+                <div class="student-name" title="${escapeHtml(student.name)}">${escapeHtml(student.name)}</div>
                 ${student.college ? `<div style="font-size: 11px; color: rgba(138, 180, 255, 0.6); margin-bottom: 8px;">🎓 ${student.college}</div>` : ''}
                 <div class="meta-badges">
                   ${student.secondaryGroupCode ? `<div class="meta-badge">Groups ${getGroupLetter(student.groupCode || student.group)} + ${getGroupLetter(student.secondaryGroupCode)}</div>` : ''}
@@ -5405,7 +5413,7 @@
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+            'Authorization': await adminAuthHeader()
           },
           body: JSON.stringify({
             to: loginEmail,
@@ -5514,7 +5522,7 @@
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                  'Authorization': await adminAuthHeader()
                 },
                 body: JSON.stringify({
                   to: email,
@@ -5890,13 +5898,15 @@
             </div>
 
             <div style="display:flex;flex-direction:column;gap:12px;">
-              ${waitingList.map(student => {
+              ${waitingList.map(row => {
+                waitingListById.set(String(row.id), row);
+                const student = escapeFields(row);
                 const isContacted = !!student.contacted_at;
                 const regDate = new Date(student.created_at).toLocaleString('en-US', {
                   month: 'short', day: 'numeric', year: 'numeric',
                   hour: 'numeric', minute: '2-digit'
                 });
-                const initials = ((student.first_name || '?').charAt(0) + (student.last_name || '').charAt(0)).toUpperCase();
+                const initials = escapeHtml(((row.first_name || '?').charAt(0) + (row.last_name || '').charAt(0)).toUpperCase());
                 return `
                 <div style="
                   background:linear-gradient(135deg,rgba(255,252,240,0.03) 0%,rgba(10,12,22,0.5) 100%);
@@ -5991,7 +6001,7 @@
                     flex-wrap:wrap;align-items:center;
                   ">
                     <button
-                      onclick="approveWaitingListStudent('${student.id}','${student.first_name}','${student.last_name}','${student.email}','${student.phone || ''}','${student.preferred_language || ''}')"
+                      onclick="approveWaitingListById('${student.id}')"
                       style="
                         flex:1;min-width:180px;
                         padding:10px 18px;border:none;border-radius:10px;
@@ -6028,7 +6038,7 @@
                     ` : ''}
 
                     <button
-                      onclick="deleteWaitingListStudent('${student.id}','${student.first_name} ${student.last_name}')"
+                      onclick="deleteWaitingListById('${student.id}')"
                       style="
                         padding:10px 14px;border-radius:10px;
                         background:rgba(176,48,64,0.08);
@@ -6062,6 +6072,28 @@
             </div>
           `;
         }
+      }
+
+      // Names, emails and phone numbers come from public forms: escape before putting them into HTML
+      function escapeHtml(text) {
+        return String(text ?? '').replace(/[&<>"'`]/g, c => `&#${c.charCodeAt(0)};`);
+      }
+      const escapeFields = row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === 'string' ? escapeHtml(v) : v]));
+
+      // Buttons carry only the id; the details are looked up here
+      const waitingListById = new Map();
+      const subscribersById = new Map();
+      function approveWaitingListById(id) {
+        const s = waitingListById.get(String(id));
+        if (s) approveWaitingListStudent(s.id, s.first_name, s.last_name, s.email, s.phone || '', s.preferred_language || '');
+      }
+      function deleteWaitingListById(id) {
+        const s = waitingListById.get(String(id));
+        if (s) deleteWaitingListStudent(s.id, `${s.first_name} ${s.last_name}`);
+      }
+      function convertSubscriberById(id) {
+        const s = subscribersById.get(String(id));
+        if (s) convertSubscriberToStudent(s.id, s.first_name || '', s.last_name || '', s.email || '', s.phone || '', s.preferred_language || '');
       }
 
       async function approveWaitingListStudent(id, firstName, lastName, email, phone, language) {
@@ -6612,7 +6644,7 @@
                   if (shouldSend) {
                     const emailResp = await fetch(`${SUPABASE_URL}/functions/v1/send-email`, {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_ANON_KEY}` },
+                      headers: { 'Content-Type': 'application/json', 'Authorization': await adminAuthHeader() },
                       body: JSON.stringify({ to: effectiveEmail, subject: 'Welcome to ARNOMA - Your Login Credentials', html: welcomeHtml })
                     });
                     if (emailResp.ok) updateEmailWasSent = true;
@@ -6749,7 +6781,7 @@
                   method: 'POST',
                   headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                    'Authorization': await adminAuthHeader()
                   },
                   body: JSON.stringify({
                     to: email,
@@ -7027,10 +7059,12 @@
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:12px;">
-              ${subscribers.map(sub => {
+              ${subscribers.map(row => {
+                subscribersById.set(String(row.id), row);
+                const sub = escapeFields(row);
                 const displayName = [sub.first_name, sub.last_name].filter(Boolean).join(' ') || sub.full_name || '';
-                const initials = [sub.first_name, sub.last_name].filter(Boolean).map(w => w[0]).join('').toUpperCase()
-                  || displayName.trim().split(/\s+/).map(w => w[0]).slice(0,2).join('').toUpperCase();
+                const initials = escapeHtml(([row.first_name, row.last_name].filter(Boolean).map(w => w[0]).join('')
+                  || (row.full_name || '').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('')).toUpperCase());
                 const regDate = new Date(sub.created_at).toLocaleString('en-US', {
                   month: 'short', day: 'numeric', year: 'numeric',
                   hour: 'numeric', minute: '2-digit'
@@ -7064,7 +7098,7 @@
                     display:flex;gap:10px;padding:12px 20px 16px;
                     border-top:1px solid rgba(196,164,95,0.08);
                   ">
-                    <button onclick="convertSubscriberToStudent(${sub.id}, ${JSON.stringify(sub.first_name || '')}, ${JSON.stringify(sub.last_name || '')}, ${JSON.stringify(sub.email || '')}, ${JSON.stringify(sub.phone || '')}, ${JSON.stringify(sub.preferred_language || '')})"
+                    <button onclick="convertSubscriberById('${sub.id}')"
                       style="
                         flex:1;padding:9px 16px;
                         background:linear-gradient(135deg,rgba(16,185,129,0.15),rgba(16,185,129,0.08));
@@ -7449,10 +7483,10 @@
               />
               <div style="flex: 1;">
                 <div style="color: rgba(255, 255, 255, 0.9); font-weight: 500; margin-bottom: 4px;">
-                  ${student.name}
+                  ${escapeHtml(student.name)}
                   ${student.groupCode ? `<span style="color: rgba(255, 255, 255, 0.4); font-size: 12px; margin-left: 8px;">Group ${student.groupCode}</span>` : ''}
                 </div>
-                <div style="color: rgba(255, 255, 255, 0.5); font-size: 13px;">${student.email}</div>
+                <div style="color: rgba(255, 255, 255, 0.5); font-size: 13px;">${escapeHtml(student.email)}</div>
               </div>
             </label>
           `;
@@ -7590,11 +7624,11 @@
         const recipientsList = document.getElementById('portalRegRecipientsList');
         if (portalRegSelectedStudents.length <= 5) {
           recipientsList.innerHTML = portalRegSelectedStudents.map(s => 
-            `<div>${s.name} &lt;${s.email}&gt;</div>`
+            `<div>${escapeHtml(s.name)} &lt;${escapeHtml(s.email)}&gt;</div>`
           ).join('');
         } else {
           const firstThree = portalRegSelectedStudents.slice(0, 3).map(s => 
-            `<div>${s.name} &lt;${s.email}&gt;</div>`
+            `<div>${escapeHtml(s.name)} &lt;${escapeHtml(s.email)}&gt;</div>`
           ).join('');
           recipientsList.innerHTML = `
             ${firstThree}
@@ -7755,7 +7789,7 @@
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                'Authorization': await adminAuthHeader()
               },
               body: JSON.stringify({
                 to: student.email,
@@ -8953,12 +8987,12 @@
             html += `
               <div class="notification-item ${unreadClass}">
                 <div class="notification-item-header">
-                  <div class="notification-icon ${notification.category}">
+                  <div class="notification-icon ${escapeHtml(notification.category)}">
                     ${icon}
                   </div>
                   <div class="notification-content">
-                    <div class="notification-title">${notification.title}</div>
-                    <div class="notification-message">${notification.message}</div>
+                    <div class="notification-title">${escapeHtml(notification.title)}</div>
+                    <div class="notification-message">${escapeHtml(notification.message)}</div>
                     <div class="notification-meta">
                       <span class="notification-time">${time}</span>
                       ${!notification.read ? '<span class="notification-new-badge">NEW</span>' : ''}

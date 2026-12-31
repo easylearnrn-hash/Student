@@ -698,7 +698,7 @@
       // Supabase Config
       const SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
       const SUPABASE_ANON_KEY = 'sb_publishable_PfyiA_2rwiLKDgQQbNKheg_L1o6m7XC';
-      const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
       let locked = false;
       let resolved = false;
@@ -1139,7 +1139,7 @@
       // ---------- Student switching ----------
       async function loadStudents(){
         try {
-          const { data: students, error } = await supabase
+          const { data: students, error } = await supabaseClient
             .from('students')
             .select('id, name, group_name')
             .order('name');
@@ -1256,7 +1256,7 @@
 
           // Load messages from chat_messages table (same as Student-Chat.html)
           // Admin sees ALL messages (public + private) via RLS
-          const { data: messages, error } = await supabase
+          const { data: messages, error } = await supabaseClient
             .from('chat_messages')
             .select('id, message, created_at, student_id, sender_name, sender_type, is_private')
             .order('created_at', { ascending: true });
@@ -1265,7 +1265,7 @@
 
           // Now get student names for messages that have student_id but no sender_name
           const studentIds = [...new Set(messages.filter(m => m.student_id && !m.sender_name).map(m => m.student_id))];
-          const { data: students, error: studentsError } = await supabase
+          const { data: students, error: studentsError } = await supabaseClient
             .from('students')
             .select('id, name')
             .in('id', studentIds);
@@ -1281,9 +1281,6 @@
           });
 
           groupChatMessages = (messages || []).map(m => {
-            // Check if message contains HTML (has <br> or <div> tags)
-            const isHtmlMessage = m.message && (m.message.includes('<br>') || m.message.includes('<div'));
-            
             // Determine student name: use sender_name if available, otherwise look up by student_id
             const studentName = m.sender_name || (m.student_id ? studentMap[m.student_id] : null) || 'Administrator';
             
@@ -1300,7 +1297,7 @@
             return {
               id: m.id,
               role: m.sender_type === 'admin' || !m.student_id ? 'admin' : 'student',
-              html: isHtmlMessage ? messageContent : escHtml(messageContent).replace(/\n/g, '<br>'), // Escape old plain text messages
+              html: escHtml(messageContent || '').replace(/\n/g, '<br>'), // never trusted as HTML: students write these
               rawMessage: m.message, // Keep raw message to detect replies
               time: formatTime(m.created_at),
               pinned: false, // chat_messages doesn't have pinning
@@ -1445,7 +1442,7 @@
           const newPinned = !m.pinned;
           
           // Use RPC function to bypass RLS
-          const { error } = await supabase.rpc('admin_toggle_pin_forum_message', {
+          const { error } = await supabaseClient.rpc('admin_toggle_pin_forum_message', {
             message_id: m.id,
             new_pin_state: newPinned
           });
@@ -1521,7 +1518,7 @@
           }
 
           try {
-            const { error } = await supabase
+            const { error } = await supabaseClient
               .from('chat_messages')
               .update({ message: newText })
               .eq('id', m.id);
@@ -1554,7 +1551,7 @@
 
         try {
           // Delete from chat_messages table
-          const { error } = await supabase
+          const { error } = await supabaseClient
             .from('chat_messages')
             .delete()
             .eq('id', m.id);
@@ -1593,7 +1590,7 @@
             is_private: false // Public message visible to all
           };
 
-          const { data, error } = await supabase
+          const { data, error } = await supabaseClient
             .from('chat_messages')
             .insert(insertData)
             .select('id, created_at')
