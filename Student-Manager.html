@@ -3462,7 +3462,6 @@
       // ============================================================
   const SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38';
-  const SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MjgxMTMxNywiZXhwIjoyMDc4Mzg3MzE3fQ.QN1asduC--73-QjFY5bvWQbYQ5GE3_9ppf1hJO7r8yw';
 
       let supabaseClient = null;
       let students = [];
@@ -5474,61 +5473,21 @@
           const existingCreds = parseLatestCredentialsFromNotes(freshStudent.notes || '');
           const hasSavedCredentials = Boolean(existingCreds.login && existingCreds.password);
 
-          const adminClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
-            auth: { autoRefreshToken: false, persistSession: false }
-          });
-
           if (!freshStudent.auth_user_id || !hasSavedCredentials) {
-            let resolvedAuthUserId = freshStudent.auth_user_id || null;
-
-            if (!resolvedAuthUserId) {
-            const { data: signUpData, error: signUpError } = await supabaseClient.auth.signUp({
-              email,
-              password: newTempPassword,
-              options: { data: { full_name: freshStudent.name || 'Student', role: 'student' } }
-            });
-
-              const alreadyRegistered = /already registered|already exists|user already/i.test(signUpError?.message || '');
-
-              if (signUpError && !alreadyRegistered) {
-              await customAlert('Reset Failed', `Could not create auth credentials: ${signUpError.message}`);
-              return;
-            }
-
-              if (signUpData?.user?.id) {
-                resolvedAuthUserId = signUpData.user.id;
-              }
-            }
-
-            if (!resolvedAuthUserId) {
-              const { data: usersData, error: listUsersError } = await adminClient.auth.admin.listUsers({
-                page: 1,
-                perPage: 1000
+            // Runs on the server: setting a password needs the service role key, which must never be in a page.
+            let resolvedAuthUserId = null;
+            try {
+              const { data: { session } } = await supabaseClient.auth.getSession();
+              if (!session) throw new Error('Your admin session has expired. Please sign in again.');
+              const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-student-auth`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
+                body: JSON.stringify({ action: 'set_student_password', student_id: freshStudent.id, password: newTempPassword })
               });
-
-              if (listUsersError) {
-                await customAlert('Reset Failed', `Could not locate student auth account: ${listUsersError.message}`);
-                return;
-              }
-
-              const matchedUser = (usersData?.users || []).find(u => (u.email || '').toLowerCase() === email);
-              if (matchedUser?.id) {
-                resolvedAuthUserId = matchedUser.id;
-              }
-            }
-
-            if (!resolvedAuthUserId) {
-              await customAlert('Reset Failed', 'Could not create or find the student auth account.');
-              return;
-            }
-
-            const { error: setPasswordError } = await adminClient.auth.admin.updateUserById(resolvedAuthUserId, {
-              password: newTempPassword,
-              email_confirm: true,
-              user_metadata: { full_name: freshStudent.name || 'Student', role: 'student' }
-            });
-
-            if (setPasswordError) {
+              const out = await res.json().catch(() => ({}));
+              if (!res.ok || !out.auth_user_id) throw new Error(out.error || `HTTP ${res.status}`);
+              resolvedAuthUserId = out.auth_user_id;
+            } catch (setPasswordError) {
               await customAlert('Reset Failed', `Could not set new credentials: ${setPasswordError.message}`);
               return;
             }

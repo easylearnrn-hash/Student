@@ -185,31 +185,6 @@
       transform: translateY(-1px);
     }
     
-    /* ── CHAT BADGE ── */
-    .chat-notification-badge {
-      position: absolute;
-      top: -7px;
-      right: -7px;
-      background: linear-gradient(135deg, #ef4444, #dc2626);
-      color: white;
-      border-radius: 10px;
-      padding: 2px 7px;
-      font-size: 10px;
-      font-weight: 700;
-      min-width: 18px;
-      height: 18px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 2px 8px rgba(239,68,68,0.4);
-      animation: badgePulse 2s ease-in-out infinite;
-    }
-
-    @keyframes badgePulse {
-      0%, 100% { transform: scale(1); box-shadow: 0 2px 8px rgba(239,68,68,0.4); }
-      50% { transform: scale(1.1); box-shadow: 0 4px 12px rgba(239,68,68,0.6); }
-    }
-
     /* ── TABS ── */
     .tabs {
       display: flex;
@@ -1986,11 +1961,6 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
           Test
         </button>
-        <button class="back-btn" onclick="openAdminChat()" style="position: relative;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-          Student Chat
-          <span id="chatBadge" class="chat-notification-badge" style="display: none;">0</span>
-        </button>
         <button class="back-btn" onclick="openAlertModal()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
           Create Alert
@@ -2914,7 +2884,6 @@
     // Supabase Configuration
     const SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
     const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38';
-    const SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MjgxMTMxNywiZXhwIjoyMDc4Mzg3MzE3fQ.QN1asduC--73-QjFY5bvWQbYQ5GE3_9ppf1hJO7r8yw';
     
     // Create Supabase client without shadowing global window.supabase
   const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -3107,12 +3076,12 @@
       const status = document.getElementById('themeStatus');
       
       try {
-        // Fetch current setting from Supabase
-  const { data, error } = await supabaseClient
+        await ensureAdminSession();
+        const { data, error } = await supabaseClient
           .from('portal_settings')
           .select('setting_value')
           .eq('setting_key', 'christmas_theme')
-          .single();
+          .maybeSingle();
         
         if (error) {
           console.error('Error loading Christmas theme setting:', error);
@@ -3138,17 +3107,21 @@
       const status = document.getElementById('themeStatus');
       const isEnabled = checkbox.checked;
       
+      checkbox.disabled = true;
       try {
-        // Update setting in Supabase
-  const { error } = await supabaseClient
+        await ensureAdminSession();
+        // The saved row is read back: without admin rights the database can change nothing and still report no error
+        const { data: saved, error } = await supabaseClient
           .from('portal_settings')
-          .update({ 
+          .upsert({
+            setting_key: 'christmas_theme',
             setting_value: { enabled: isEnabled },
             updated_at: new Date().toISOString()
-          })
-          .eq('setting_key', 'christmas_theme');
+          }, { onConflict: 'setting_key' })
+          .select('setting_value')
+          .maybeSingle();
         
-        if (error) {
+        if (error || saved?.setting_value?.enabled !== isEnabled) {
           console.error('Error saving Christmas theme setting:', error);
           alert('❌ Failed to save setting. Please try again.');
           checkbox.checked = !isEnabled; // Revert checkbox
@@ -3158,9 +3131,6 @@
         if (status) {
           status.style.display = isEnabled ? 'block' : 'none';
         }
-        
-        // Bust the student portal's localStorage cache so changes take effect immediately
-        localStorage.removeItem('arnoma:christmas_theme');
         
         // Alert user
         if (isEnabled) {
@@ -3172,6 +3142,8 @@
         console.error('Failed to save setting:', err);
         alert('❌ Failed to save setting. Please try again.');
         checkbox.checked = !isEnabled; // Revert checkbox
+      } finally {
+        checkbox.disabled = false;
       }
     }
     
@@ -4404,9 +4376,8 @@
           refresh_token: session.refresh_token
         }));
 
-        // ── MAGIC LINK: use service role to fetch student's auth_user_id,
-        //    then generate a one-time login token for their account so the
-        //    student portal runs under their REAL JWT / RLS context. ──
+        // ── MAGIC LINK: the admin-student-auth function generates a one-time login token
+        //    for the student's account so the student portal runs under their REAL JWT / RLS context. ──
 
         // 1. Look up student email + auth_user_id
         const { data: studentRow, error: studentErr } = await supabaseClient
@@ -4433,23 +4404,27 @@
           return;
         }
 
-        // 2. Use service-role to generate a one-time sign-in link for the student.
-        // generateLink() is available in supabase-js v2.45.1+ (CDN version in use).
-        // We then pass the token_hash + type:'email' to the portal, which calls
-        // verifyOtp({ token_hash, type:'email' }) — this does NOT cause a redirect.
-        const serviceClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
-          auth: { autoRefreshToken: false, persistSession: false }
-        });
+        // 2. Ask the server for a one-time sign-in token (needs the service role key, which must stay on the server).
+        // The portal calls verifyOtp({ token_hash, type:'email' }) with it — this does NOT cause a redirect.
+        let tokenHash = '';
+        let loginEmail = '';
+        try {
+          const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-student-auth`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
+            body: JSON.stringify({ action: 'view_as_student', student_id: numericStudentId })
+          });
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+          tokenHash = out.token_hash || '';
+          loginEmail = out.email || '';
+        } catch (linkErr) {
+          console.error('view_as_student failed:', linkErr);
+        }
 
-        const { data: linkData, error: linkErr } = await serviceClient.auth.admin.generateLink({
-          type: 'magiclink',
-          email: studentRow.email
-        });
-
-        if (linkErr || !linkData?.properties?.hashed_token) {
-          console.error('admin.generateLink failed:', linkErr, linkData);
+        if (!tokenHash) {
           // Fall back to admin-session view
-          console.warn('⚠️ generateLink failed — falling back to admin-session impersonation');
+          console.warn('⚠️ No sign-in token — falling back to admin-session impersonation');
           sessionStorage.setItem('student_login_id', String(numericStudentId));
           localStorage.setItem('student_login_id', String(numericStudentId));
           sessionStorage.setItem('student_login_name', studentName);
@@ -4462,11 +4437,10 @@
 
         // Store the token_hash — portal will call verifyOtp({ token_hash, type:'email' })
         // which silently logs in as the student with NO redirect.
-        const tokenHash = linkData.properties.hashed_token;
         sessionStorage.setItem('impersonate_token_hash', tokenHash);
         localStorage.setItem('impersonate_token_hash', tokenHash);
-        sessionStorage.setItem('impersonate_student_email', studentRow.email);
-        localStorage.setItem('impersonate_student_email', studentRow.email);
+        sessionStorage.setItem('impersonate_student_email', loginEmail);
+        localStorage.setItem('impersonate_student_email', loginEmail);
         sessionStorage.setItem('is_admin_viewing', 'true');
         localStorage.setItem('is_admin_viewing', 'true');
         // The student session is kept in this tab only, so the admin login shared by the other tabs is not replaced
@@ -4524,58 +4498,9 @@
       console.log('✅ Admin chat closed');
     }
     
-    // Check for new forum messages and update badge
-    async function checkNewMessages() {
-      try {
-        const badge = document.getElementById('chatBadge');
-        if (!badge) return;
-        
-        // Ensure we have an authenticated session before querying
-        await ensureAdminSession();
-        
-        // Get last viewed timestamp from localStorage
-        const lastViewed = localStorage.getItem('admin_chat_last_viewed') || 0;
-        const lastViewedTime = new Date(parseInt(lastViewed));
-        
-        // Query for messages newer than last viewed
-        const { data: messages, error } = await supabaseClient
-          .from('forum_messages')
-          .select('id, created_at')
-          .gt('created_at', lastViewedTime.toISOString())
-          .order('created_at', { ascending: false });
-        
-        if (error) {
-          console.error('Error checking messages:', error);
-          return;
-        }
-        
-        const newMessageCount = messages?.length || 0;
-        
-        // Update badge
-        if (newMessageCount > 0) {
-          badge.textContent = newMessageCount > 99 ? '99+' : newMessageCount;
-          badge.style.display = 'flex';
-        } else {
-          badge.style.display = 'none';
-        }
-        
-      } catch (error) {
-        console.error('Error in checkNewMessages:', error);
-      }
-    }
-    
     // Open admin chat modal
     async function openAdminChat() {
       console.log('🎯 openAdminChat() called - Opening Admin Chat in modal');
-      
-      // Mark messages as viewed
-      localStorage.setItem('admin_chat_last_viewed', Date.now().toString());
-      
-      // Hide badge immediately
-      const badge = document.getElementById('chatBadge');
-      if (badge) {
-        badge.style.display = 'none';
-      }
       
       try {
         const modal = document.getElementById('adminChatModal');
@@ -4891,15 +4816,6 @@
         
         loadStats();
         loadStudents();
-        
-        // Check for new messages on load
-        checkNewMessages();
-        
-        // 🚀 PERFORMANCE: Poll for new messages every 30 seconds (skip if tab hidden)
-        setInterval(() => {
-          if (document.hidden) return; // Skip if tab not visible
-          checkNewMessages();
-        }, 30000);
         
       } catch (error) {
         console.error('❌ Initialization error:', error);
