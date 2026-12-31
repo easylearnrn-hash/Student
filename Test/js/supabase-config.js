@@ -4,7 +4,7 @@
 
 const SUPABASE_CONFIG = {
   url:     'https://zlvnxvrzotamhpezqedr.supabase.co',
-  anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38'
+  anonKey: 'sb_publishable_PfyiA_2rwiLKDgQQbNKheg_L1o6m7XC'
 };
 
 // Global Supabase client reference — rebuilt by initSupabase() / setSupabaseOwnerHeader()

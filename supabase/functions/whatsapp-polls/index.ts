@@ -17,7 +17,7 @@
  * Environment secrets (the first four are already used by whatsapp-reminders):
  *   GREEN_API_URL, GREEN_API_INSTANCE_ID, GREEN_API_TOKEN, WHATSAPP_CRON_SECRET
  *   POLL_WEBHOOK_TOKEN – random value Green API sends as `Authorization: Bearer <token>` with every webhook
- *   (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically; DB_URL / DB_SERVICE_ROLE_KEY are
+ *   (SUPABASE_URL / SUPABASE_SECRET_KEYS are injected automatically; DB_URL / DB_SERVICE_ROLE_KEY are
  *    honoured as a fallback, like the other ARNOMA functions.)
  *
  * Deploy (auth is enforced inside the function: admin JWT, cron secret or webhook token):
@@ -35,11 +35,12 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { supabaseSecretKey } from '../_shared/secret-key.ts';
 import { buildIndex, computeOutstanding, getStudentClassPrice, isFreeStudent, loadCalendarDataset, parseScheduleString, secondaryGroupOf, WEEKDAY_NAMES } from '../_shared/unpaid.ts';
 import { addDaysISO, describeSchedule, dueSlot, isValidDateISO, isValidTimeZone, localDateISO, nextRuns, parseHHMM, type PollSchedule } from '../_shared/poll-schedule.ts';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
-const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
+const SB_SERVICE_KEY = supabaseSecretKey();
 const GA_URL = (Deno.env.get('GREEN_API_URL') ?? '').replace(/\/+$/, '');
 const GA_ID = Deno.env.get('GREEN_API_INSTANCE_ID') ?? '';
 const GA_TOKEN = Deno.env.get('GREEN_API_TOKEN') ?? '';

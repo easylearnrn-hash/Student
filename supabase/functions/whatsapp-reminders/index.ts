@@ -16,7 +16,7 @@
  *   GREEN_API_INSTANCE_ID  – the instance id
  *   GREEN_API_TOKEN        – the instance API token
  *   WHATSAPP_CRON_SECRET   – random string; the pg_cron job sends it as the x-cron-secret header
- *   (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically; DB_URL / DB_SERVICE_ROLE_KEY
+ *   (SUPABASE_URL / SUPABASE_SECRET_KEYS are injected automatically; DB_URL / DB_SERVICE_ROLE_KEY
  *    are honoured as a fallback, like the other ARNOMA functions.)
  *
  * Deploy (auth is enforced inside the function: admin JWT or cron secret):
@@ -32,6 +32,7 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { supabaseSecretKey } from '../_shared/secret-key.ts';
 import {
   addDays,
   buildIndex,
@@ -48,7 +49,7 @@ import {
 } from '../_shared/unpaid.ts';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
-const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
+const SB_SERVICE_KEY = supabaseSecretKey();
 const GA_URL = (Deno.env.get('GREEN_API_URL') ?? '').replace(/\/+$/, '');
 const GA_ID = Deno.env.get('GREEN_API_INSTANCE_ID') ?? '';
 const GA_TOKEN = Deno.env.get('GREEN_API_TOKEN') ?? '';

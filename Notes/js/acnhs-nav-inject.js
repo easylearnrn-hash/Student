@@ -1319,7 +1319,7 @@
    * ─────────────────────────────────────────────────────────────*/
   (function () {
     var SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
-    var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38';
+    var SUPABASE_ANON_KEY = 'sb_publishable_PfyiA_2rwiLKDgQQbNKheg_L1o6m7XC';
 
     function getNotePath() {
       try {

@@ -723,6 +723,45 @@
 
     .form-select option { background: #0f1624; color: white; }
 
+    /* ── PORTAL THEME TIMER (Settings tab) ── */
+    .theme-timer {
+      margin-top: 16px;
+      padding: 20px 24px 22px;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 16px;
+    }
+    .theme-timer-title { font-size: 15px; font-weight: 600; color: white; }
+    .theme-timer-hint { font-size: 13px; color: rgba(255,255,255,0.6); margin: 4px 0 16px; }
+    .theme-timer-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(200px, 280px)) auto;
+      gap: 16px;
+      align-items: end;
+    }
+    .theme-timer .form-input { color-scheme: dark; }
+    .theme-timer-actions { display: flex; gap: 10px; }
+    .theme-timer .back-btn:disabled { opacity: 0.5; cursor: default; }
+    .theme-timer-message { font-size: 13px; color: #34d399; }
+    .theme-timer-message:not(:empty) { margin-top: 14px; }
+    .theme-timer-message.error { color: #fca5a5; }
+    .theme-status {
+      margin-top: 16px;
+      padding: 16px;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px;
+      color: rgba(255,255,255,0.75);
+    }
+    .theme-status.on {
+      background: rgba(16,185,129,0.1);
+      border-color: rgba(16,185,129,0.3);
+      color: #10b981;
+    }
+    @media (max-width: 820px) {
+      .theme-timer-row { grid-template-columns: 1fr; }
+    }
+
     .submit-btn {
       width: 100%;
       padding: 13px;
@@ -2823,9 +2862,29 @@
           <div style="font-size: 48px;">❄️</div>
         </div>
         
-        <div id="themeStatus" style="margin-top: 16px; padding: 16px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 12px; color: #10b981; display: none;">
-          <strong>✓ Christmas Theme Enabled</strong><br>
-          <span style="font-size: 13px; opacity: 0.9;">Students will see festive decorations when they visit the portal</span>
+        <div class="theme-timer">
+          <div class="theme-timer-title">Automatic timer</div>
+          <p class="theme-timer-hint">Optional. Set one or both. Times are in Los Angeles time.</p>
+          <div class="theme-timer-row">
+            <div>
+              <label class="form-label" for="christmasAutoOn">Turn on at</label>
+              <input type="datetime-local" class="form-input" id="christmasAutoOn">
+            </div>
+            <div>
+              <label class="form-label" for="christmasAutoOff">Turn off at</label>
+              <input type="datetime-local" class="form-input" id="christmasAutoOff">
+            </div>
+            <div class="theme-timer-actions">
+              <button type="button" class="back-btn primary" id="christmasTimerSave" onclick="saveChristmasTimer()">Save Timer</button>
+              <button type="button" class="back-btn" id="christmasTimerClear" onclick="saveChristmasTimer(true)">Clear</button>
+            </div>
+          </div>
+          <div class="theme-timer-message" id="christmasTimerMessage" role="status"></div>
+        </div>
+        
+        <div id="themeStatus" class="theme-status" style="display: none;">
+          <strong id="themeStatusTitle"></strong><br>
+          <span id="themeStatusText" style="font-size: 13px; opacity: 0.9;"></span>
         </div>
       </div>
     </div>
@@ -2883,7 +2942,7 @@
   <script>
     // Supabase Configuration
     const SUPABASE_URL = 'https://zlvnxvrzotamhpezqedr.supabase.co';
-    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpsdm54dnJ6b3RhbWhwZXpxZWRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4MTEzMTcsImV4cCI6MjA3ODM4NzMxN30.-IoSqKhDrA9NuG4j3GufIbfmodWqCoppEklE1nTmw38';
+    const SUPABASE_ANON_KEY = 'sb_publishable_PfyiA_2rwiLKDgQQbNKheg_L1o6m7XC';
     
     // Create Supabase client without shadowing global window.supabase
   const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -3070,67 +3129,136 @@
       if (tab === 'settings') loadSettings();
     }
     
+    // On/off right now: the most recent of the manual switch, the automatic start and the automatic end decides.
+    // Kept identical in student-portal.html and Student-Portal-Admin.html.
+    function isChristmasThemeOn(setting, now = Date.now()) {
+      let on = setting?.enabled === true;
+      let since = Date.parse(setting?.set_at) || 0;
+      [[setting?.auto_on, true], [setting?.auto_off, false]].forEach(([time, value]) => {
+        const at = Date.parse(time);
+        if (at <= now && at > since) { on = value; since = at; }
+      });
+      return on;
+    }
+
+    const THEME_TIME_ZONE = 'America/Los_Angeles';
+    let christmasRefreshTimer = 0;
+
+    // Date → "YYYY-MM-DDTHH:mm" on a Los Angeles clock (the format date-time inputs use)
+    function toLosAngelesInput(date) {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+        timeZone: THEME_TIME_ZONE, hourCycle: 'h23',
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+      }).formatToParts(date).map(part => [part.type, part.value]));
+      return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+    }
+
+    // The reverse, whatever time zone this computer is in. The second pass settles daylight-saving changes.
+    function fromLosAngelesInput(value) {
+      const wanted = Date.parse(`${value.slice(0, 16)}Z`);
+      let time = wanted;
+      for (let i = 0; i < 2; i++) time += wanted - Date.parse(`${toLosAngelesInput(new Date(time))}Z`);
+      return new Date(time);
+    }
+
+    function describeThemeTime(iso) {
+      return new Date(iso).toLocaleString('en-US', {
+        timeZone: THEME_TIME_ZONE, weekday: 'short', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
+      }) + ' (Los Angeles)';
+    }
+
+    const upcomingTime = iso => (Date.parse(iso) > Date.now() ? iso : null);
+
+    async function fetchChristmasSetting() {
+      await ensureAdminSession();
+      const { data, error } = await supabaseClient
+        .from('portal_settings')
+        .select('setting_value')
+        .eq('setting_key', 'christmas_theme')
+        .maybeSingle();
+      if (error) throw error;
+      return data?.setting_value || {};
+    }
+
+    async function storeChristmasSetting({ enabled, auto_on, auto_off }) {
+      const value = { enabled, set_at: new Date().toISOString(), auto_on, auto_off };
+      // The saved row is read back: without admin rights the database can change nothing and still report no error
+      const { data: saved, error } = await supabaseClient
+        .from('portal_settings')
+        .upsert({ setting_key: 'christmas_theme', setting_value: value, updated_at: value.set_at }, { onConflict: 'setting_key' })
+        .select('setting_value')
+        .maybeSingle();
+      if (error) throw error;
+      if (saved?.setting_value?.set_at !== value.set_at) throw new Error('The setting was not saved');
+      return value;
+    }
+
+    function renderChristmasSetting(setting) {
+      const on = isChristmasThemeOn(setting);
+      const autoOn = upcomingTime(setting.auto_on);
+      const autoOff = upcomingTime(setting.auto_off);
+      document.getElementById('christmasThemeToggle').checked = on;
+      document.getElementById('christmasAutoOn').value = autoOn ? toLosAngelesInput(new Date(autoOn)) : '';
+      document.getElementById('christmasAutoOff').value = autoOff ? toLosAngelesInput(new Date(autoOff)) : '';
+
+      let state = on ? 'on' : 'off';
+      const steps = [autoOn && [autoOn, 'on'], autoOff && [autoOff, 'off']].filter(Boolean)
+        .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]))
+        .filter(([, action]) => action !== state && (state = action)); // only the times that change something
+      const lines = steps.map(([time, action]) => `Turns ${action} automatically on ${describeThemeTime(time)}`);
+      if (on) lines.unshift('Students will see festive decorations when they visit the portal');
+      const status = document.getElementById('themeStatus');
+      status.classList.toggle('on', on);
+      status.style.display = lines.length ? 'block' : 'none';
+      document.getElementById('themeStatusTitle').textContent = on ? '✓ Christmas Theme Enabled' : 'Christmas Theme is off';
+      document.getElementById('themeStatusText').innerHTML = lines.join('<br>');
+
+      // Keep this tab correct if it is still open when the timer goes off
+      clearTimeout(christmasRefreshTimer);
+      const wait = steps.length ? Date.parse(steps[0][0]) - Date.now() : Infinity;
+      if (wait < 86400000) christmasRefreshTimer = setTimeout(() => renderChristmasSetting(setting), wait + 500);
+    }
+
+    function setChristmasControlsBusy(busy) {
+      ['christmasThemeToggle', 'christmasTimerSave', 'christmasTimerClear'].forEach(id => {
+        document.getElementById(id).disabled = busy;
+      });
+    }
+
+    function showChristmasTimerMessage(text, isError = false) {
+      const message = document.getElementById('christmasTimerMessage');
+      message.textContent = text;
+      message.classList.toggle('error', isError);
+    }
+
     // Load Settings Tab
     async function loadSettings() {
-      const checkbox = document.getElementById('christmasThemeToggle');
-      const status = document.getElementById('themeStatus');
-      
+      showChristmasTimerMessage('');
+      setChristmasControlsBusy(true);
       try {
-        await ensureAdminSession();
-        const { data, error } = await supabaseClient
-          .from('portal_settings')
-          .select('setting_value')
-          .eq('setting_key', 'christmas_theme')
-          .maybeSingle();
-        
-        if (error) {
-          console.error('Error loading Christmas theme setting:', error);
-          return;
-        }
-        
-        const isEnabled = data?.setting_value?.enabled === true;
-        
-        if (checkbox) {
-          checkbox.checked = isEnabled;
-        }
-        if (status) {
-          status.style.display = isEnabled ? 'block' : 'none';
-        }
+        renderChristmasSetting(await fetchChristmasSetting());
       } catch (err) {
         console.error('Failed to load settings:', err);
+        showChristmasTimerMessage('The current setting could not be loaded. Please refresh the page.', true);
+        return;
       }
+      setChristmasControlsBusy(false);
     }
     
-    // Toggle Christmas Theme
+    // Toggle Christmas Theme (upcoming timer times are kept)
     async function toggleChristmasTheme() {
       const checkbox = document.getElementById('christmasThemeToggle');
-      const status = document.getElementById('themeStatus');
       const isEnabled = checkbox.checked;
       
-      checkbox.disabled = true;
+      showChristmasTimerMessage('');
+      setChristmasControlsBusy(true);
       try {
-        await ensureAdminSession();
-        // The saved row is read back: without admin rights the database can change nothing and still report no error
-        const { data: saved, error } = await supabaseClient
-          .from('portal_settings')
-          .upsert({
-            setting_key: 'christmas_theme',
-            setting_value: { enabled: isEnabled },
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'setting_key' })
-          .select('setting_value')
-          .maybeSingle();
-        
-        if (error || saved?.setting_value?.enabled !== isEnabled) {
-          console.error('Error saving Christmas theme setting:', error);
-          alert('❌ Failed to save setting. Please try again.');
-          checkbox.checked = !isEnabled; // Revert checkbox
-          return;
-        }
-        
-        if (status) {
-          status.style.display = isEnabled ? 'block' : 'none';
-        }
+        const current = await fetchChristmasSetting();
+        renderChristmasSetting(await storeChristmasSetting({
+          enabled: isEnabled,
+          auto_on: upcomingTime(current.auto_on),
+          auto_off: upcomingTime(current.auto_off)
+        }));
         
         // Alert user
         if (isEnabled) {
@@ -3143,7 +3271,45 @@
         alert('❌ Failed to save setting. Please try again.');
         checkbox.checked = !isEnabled; // Revert checkbox
       } finally {
-        checkbox.disabled = false;
+        setChristmasControlsBusy(false);
+      }
+    }
+
+    async function saveChristmasTimer(clear = false) {
+      const read = id => {
+        const input = document.getElementById(id);
+        if (input.validity.badInput) throw new Error('Please fill in both the date and the time.');
+        return !clear && input.value ? fromLosAngelesInput(input.value) : null;
+      };
+      let on, off;
+      try {
+        on = read('christmasAutoOn');
+        off = read('christmasAutoOff');
+        const now = Date.now();
+        if (!clear && !on && !off) throw new Error('Choose a time to turn on, turn off, or both.');
+        if (on && off && +on === +off) throw new Error('The two times must be different.');
+        if (off && off <= now) throw new Error('The "turn off" time has already passed.');
+        if (on && on <= now && !off) throw new Error('The "turn on" time has already passed. Use the switch above to turn it on now.');
+      } catch (err) {
+        showChristmasTimerMessage(err.message, true);
+        return;
+      }
+
+      setChristmasControlsBusy(true);
+      try {
+        const current = await fetchChristmasSetting();
+        const started = !!on && on <= Date.now(); // already inside the chosen period: switch on right away
+        renderChristmasSetting(await storeChristmasSetting({
+          enabled: started || isChristmasThemeOn(current),
+          auto_on: on && !started ? on.toISOString() : null,
+          auto_off: off ? off.toISOString() : null
+        }));
+        showChristmasTimerMessage(clear ? 'Timer cleared. The theme stays as it is now.' : 'Timer saved.');
+      } catch (err) {
+        console.error('Failed to save the theme timer:', err);
+        showChristmasTimerMessage('The timer could not be saved. Please try again.', true);
+      } finally {
+        setChristmasControlsBusy(false);
       }
     }
     

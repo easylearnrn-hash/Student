@@ -7,7 +7,7 @@
  *   STRIPE_SECRET_KEY       – sk_live_... (to verify the webhook signature)
  *   STRIPE_WEBHOOK_SECRET   – whsec_... (from Stripe Dashboard → Webhooks)
  *   SUPABASE_URL            – your project URL
- *   SUPABASE_SERVICE_ROLE_KEY – service role key (bypasses RLS for DB writes)
+ *   SUPABASE_SECRET_KEYS      – injected by Supabase (full access, bypasses RLS for DB writes)
  *
  * Deploy:
  *   supabase functions deploy stripe-webhook --no-verify-jwt
@@ -19,11 +19,12 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { supabaseSecretKey } from '../_shared/secret-key.ts';
 
 const STRIPE_SECRET_KEY     = Deno.env.get('STRIPE_SECRET_KEY')       ?? '';
 const STRIPE_WEBHOOK_SECRET = Deno.env.get('STRIPE_WEBHOOK_SECRET')   ?? '';
 const SUPABASE_URL          = Deno.env.get('DB_URL')                  ?? '';
-const SERVICE_ROLE_KEY      = Deno.env.get('DB_SERVICE_ROLE_KEY')     ?? '';
+const SERVICE_ROLE_KEY      = supabaseSecretKey();
 
 const CORS = {
   'Access-Control-Allow-Origin' : '*',

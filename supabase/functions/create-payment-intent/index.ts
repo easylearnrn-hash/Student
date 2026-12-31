@@ -13,11 +13,12 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { supabaseSecretKey } from '../_shared/secret-key.ts';
 import { evaluatePayment, laTodayISO, loadStudentDataset } from '../_shared/validate-payment.ts';
 
 const STRIPE_SECRET_KEY = Deno.env.get('STRIPE_SECRET_KEY') ?? '';
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
-const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
+const SB_SERVICE_KEY = supabaseSecretKey();
 // enforce (default) = reject bad requests | log = only log them | off = skip the check.
 // To switch off in an emergency: supabase secrets set PAYMENT_VALIDATION=off
 const PAYMENT_VALIDATION = (Deno.env.get('PAYMENT_VALIDATION') ?? 'enforce').toLowerCase();

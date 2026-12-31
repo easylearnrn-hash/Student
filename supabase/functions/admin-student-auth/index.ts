@@ -8,7 +8,7 @@
  *   set_student_password  → { auth_user_id }        { password }; creates the login if missing (Student-Manager.html)
  *
  * Neither action works on an administrator's account.
- * SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically by Supabase.
+ * SUPABASE_URL / SUPABASE_SECRET_KEYS are injected automatically by Supabase.
  *
  * Deploy (auth is enforced inside the function):
  *   supabase functions deploy admin-student-auth --no-verify-jwt --project-ref zlvnxvrzotamhpezqedr
@@ -18,9 +18,10 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
+import { supabaseSecretKey } from '../_shared/secret-key.ts';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
-const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('DB_SERVICE_ROLE_KEY') ?? '';
+const SB_SERVICE_KEY = supabaseSecretKey();
 const sb = createClient(SB_URL, SB_SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
 
 const CORS = {
