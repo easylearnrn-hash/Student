@@ -3879,11 +3879,49 @@
       overflow: visible;
     }
     
-    /* Settled snow on the next-class card, painted by paintSnowCap() while the Christmas theme is on */
-    .snow-cap {
+    /* Settled snow and frost on the cards, added by startChristmasScene() while the Christmas theme is on */
+    .winter-coat {
       position: absolute;
       pointer-events: none;
       z-index: 2;
+    }
+
+    .winter-coat .frost {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-repeat: no-repeat;
+      background-position: left bottom, right bottom;
+      box-shadow: inset 0 0 22px rgba(196, 222, 250, 0.10);
+      transition: opacity 3s ease;
+    }
+
+    .winter-coat canvas {
+      position: absolute;
+      max-width: none;
+    }
+
+    /* The header's outer shadow would turn the snow on the banner below it grey */
+    body.christmas-theme .header {
+      box-shadow:
+        0 1px 0 rgba(196, 164, 95, 0.14) inset,
+        0 -1px 0 rgba(196, 164, 95, 0.06) inset !important;
+    }
+
+    /* The coat moves with the card it lies on */
+    .stat-card + .winter-coat,
+    .exam-hero-card + .winter-coat {
+      transition: transform 0.25s ease;
+    }
+
+    .exam-hero-btn:hover .winter-coat {
+      transform: translateY(-3px);
+    }
+
+    @media (min-width: 769px) {
+      .stat-card:hover + .winter-coat {
+        transform: translateY(-4px);
+      }
     }
 
     .next-class-label {
@@ -17212,32 +17250,154 @@
       let still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       let clock = 0;
 
-      // Snow settles on the next-class card: a thin layer at first, full depth after a minute and a half.
+      // Snow settles on the cards: a thin layer at first, full depth after a minute and a half.
       const SETTLE_S = 90;
-      const ledge = document.querySelector('.next-class-card');
-      const cap = document.createElement('canvas');
-      cap.className = 'snow-cap';
-      cap.setAttribute('aria-hidden', 'true');
-      const capSeed = Math.random() * 1000;
-      let capTime = 0;
-      const settle = () => {
-        capTime = clock;
-        const t = still ? 1 : Math.min(1, clock / SETTLE_S);
-        paintSnowCap(cap, ledge, 0.4 + 0.6 * t * (2 - t), capSeed);
+      const LAYER_S = 9; // seconds between fresh layers
+      const settled = () => still ? 1 : Math.min(1, clock / SETTLE_S);
+      const grain = snowGrain();
+      const coats = [
+        ['.header', 1], ['#sentenceOfTheDay', 0.8], ['.content > .card', 0.95],
+        ['.next-class-card', 0.75], ['.stat-card', 0.55], ['.exam-hero-card', 0.65]
+      ].flatMap(([selector, depth]) => [...document.querySelectorAll(selector)].map(card => {
+        const el = document.createElement('div');
+        el.className = 'winter-coat';
+        el.setAttribute('aria-hidden', 'true');
+        const frost = document.createElement('div');
+        frost.className = 'frost';
+        const snow = document.createElement('canvas');
+        el.append(frost, snow);
+        // Beside the card, because most cards clip their contents. The header sits above everything, so its coat goes inside.
+        const inside = card.classList.contains('header');
+        if (inside) card.appendChild(el);
+        else card.after(el);
+        return { card, depth, el, frost, snow, inside, seed: Math.random() * 1000, near: !window.IntersectionObserver, painted: -1, key: '' };
+      }));
+
+      // Reads every position first and writes afterwards, so the page is laid out only once.
+      const placeCoats = () => {
+        coats.map(coat => {
+          const { card, inside } = coat;
+          const style = getComputedStyle(card);
+          return {
+            coat,
+            w: card.offsetWidth,
+            h: card.offsetHeight,
+            x: inside ? -card.clientLeft : card.offsetLeft,
+            y: inside ? -card.clientTop : card.offsetTop,
+            radius: parseFloat(style.borderTopLeftRadius) || 0,
+            room: parseFloat(style.paddingTop) || 0
+          };
+        }).forEach(({ coat, w, h, x, y, radius, room }) => {
+          coat.el.style.display = w ? '' : 'none';
+          if (!w) { coat.key = ''; return; }
+          coat.el.style.left = x + 'px';
+          coat.el.style.top = y + 'px';
+          coat.el.style.width = w + 'px';
+          coat.el.style.height = h + 'px';
+          coat.el.style.borderRadius = radius + 'px';
+          const reach = Math.round(Math.min(210, w * 0.36, h * 0.8));
+          coat.frost.style.backgroundSize = `${reach}px auto, ${Math.round(reach * 0.8)}px auto`;
+          const key = [w, radius, room].join();
+          if (key !== coat.key) { coat.key = key; coat.painted = -1; }
+          coat.w = w;
+          coat.radius = radius;
+          coat.room = room;
+        });
       };
-      if (ledge) {
-        ledge.appendChild(cap);
-        if (window.ResizeObserver) new ResizeObserver(settle).observe(ledge); // also paints the first layer
-        else settle();
+      // One card at a time, and only cards on or near the screen.
+      const paintNextCoat = () => {
+        const t = settled();
+        const coat = coats.find(c => c.key && c.near && (c.painted < 0 || (t > c.painted && (t === 1 || t - c.painted >= LAYER_S / SETTLE_S))));
+        if (!coat) return false;
+        coat.painted = t;
+        coat.frost.style.opacity = (0.25 + 0.4 * t) * (0.4 + 0.6 * coat.depth);
+        paintSnowCap(coat.snow, coat, 0.4 + 0.6 * t * (2 - t), grain);
+        return true;
+      };
+      const paintAllCoats = () => { while (paintNextCoat()); };
+
+      let placing = 0;
+      const replace = () => {
+        if (placing) return;
+        placing = requestAnimationFrame(() => {
+          placing = 0;
+          placeCoats();
+          if (still) paintAllCoats();
+        });
+      };
+      if (window.IntersectionObserver) {
+        const watcher = new IntersectionObserver(entries => {
+          entries.forEach(entry => {
+            const coat = coats.find(c => c.card === entry.target);
+            coat.near = entry.isIntersecting;
+          });
+          if (still) paintAllCoats();
+        }, { rootMargin: '300px 0px' });
+        coats.forEach(coat => watcher.observe(coat.card));
       }
+      if (window.ResizeObserver) {
+        const sizes = new ResizeObserver(replace);
+        coats.forEach(coat => sizes.observe(coat.card));
+        const page = document.querySelector('#portalContent');
+        if (page) sizes.observe(page); // something else on the page grew and pushed the cards down
+      } else {
+        window.addEventListener('resize', replace, { passive: true });
+      }
+      replace();
+
+      const frostUrls = [];
+      [1, 2].forEach(side => paintFrost(side === 2).toBlob(blob => {
+        if (!blob) return;
+        frostUrls[side - 1] = `url(${URL.createObjectURL(blob)})`;
+        if (frostUrls[0] && frostUrls[1]) coats.forEach(coat => { coat.frost.style.backgroundImage = frostUrls.join(', '); });
+      }));
+
+      // Now and then a little powder slips off an edge and sifts down.
+      let powder = [];
+      let nextSpill = 5;
+      const spillPowder = () => {
+        nextSpill = clock + between(4, 8);
+        const ready = coats.filter(c => c.near && c.painted > 0).map(c => ({ c, box: c.el.getBoundingClientRect() }))
+          .filter(({ box }) => box.top > 20 && box.top < view.h - 120);
+        if (!ready.length) return;
+        const { c, box } = ready[Math.floor(Math.random() * ready.length)];
+        const at = box.left + between(0.06, 0.94) * box.width;
+        const spread = between(8, 22);
+        const scroll = window.scrollY;
+        for (let i = 0; i < 34; i++) {
+          powder.push({
+            x: at + between(-1, 1) * spread, y: box.top + between(1, 7) * c.depth, scroll,
+            vx: between(-5, 5), vy: between(4, 16), wait: Math.random() ** 2 * 1.4,
+            size: between(1.8, 5), age: 0, life: between(1.1, 2.3)
+          });
+        }
+      };
+      const drawPowder = dt => {
+        if (clock > nextSpill) spillPowder();
+        if (!powder.length) return;
+        const scroll = window.scrollY;
+        powder = powder.filter(p => p.age < p.life);
+        for (const p of powder) {
+          if (p.wait > 0) { p.wait -= dt; continue; }
+          p.age += dt;
+          p.vy += 62 * dt;
+          p.x += (p.vx + Math.sin(p.age * 5 + p.size * 9) * 5) * dt;
+          p.y += p.vy * dt;
+          snowCtx.globalAlpha = 0.85 * Math.min(1, p.age * 8) * (1 - p.age / p.life);
+          snowCtx.drawImage(flakeSprite, p.x - p.size / 2, p.y + p.scroll - scroll - p.size / 2, p.size, p.size);
+        }
+        snowCtx.globalAlpha = 1;
+      };
       let last = 0;
       let averageGap = FRAME_MS;
+      let paintedAt = 0;
       const drawStill = () => {
         focus.x = focus.toX;
         focus.y = focus.toY;
         clock = Math.max(clock, 1);
         drawSnow(0);
         drawTree(clock, 0);
+        paintAllCoats();
       };
       const frame = now => {
         const gap = now - last;
@@ -17247,7 +17407,8 @@
           clock += dt;
           drawSnow(dt);
           drawTree(clock, dt);
-          if (ledge && capTime < SETTLE_S && clock - capTime > 3) settle();
+          drawPowder(dt);
+          if (clock - paintedAt > 0.12 && paintNextCoat()) paintedAt = clock;
           // A device that cannot keep up for several seconds keeps the decorations but stops animating them.
           if (gap < 1000) averageGap += (gap - averageGap) * 0.02;
           if (averageGap > 80) { still = true; drawStill(); return; }
@@ -17274,16 +17435,35 @@
       requestAnimationFrame(now => { last = now; requestAnimationFrame(frame); });
     }
 
-    // Paints one still picture of snow lying on the top edge of `card`. `amount` (0–1) is how much has settled.
-    function paintSnowCap(canvas, card, amount, seed) {
-      const cardW = card.offsetWidth;
-      if (!cardW) return;
-      const SIDE = 6;   // room beside the card
+    // A small repeating tile of snow texture: soft clumps, fine powder, and the odd crystal catching the light.
+    function snowGrain() {
+      const SIZE = 256; // a power of two, so the tile can be read with a bit mask
+      const across = 40, down = 52;
+      const smooth = v => v * v * (3 - 2 * v);
+      const cells = Float32Array.from({ length: across * down }, Math.random);
+      const clumps = new Float32Array(SIZE * SIZE);
+      const powder = Float32Array.from({ length: SIZE * SIZE }, () => Math.random() - 0.5);
+      const glint = Uint8Array.from({ length: SIZE * SIZE }, () => Math.random() > 0.9965 ? 1 : 0);
+      for (let j = 0; j < SIZE; j++) {
+        const cy = j * down / SIZE, y0 = Math.floor(cy), v = smooth(cy - y0), y1 = (y0 + 1) % down;
+        for (let i = 0; i < SIZE; i++) {
+          const cx = i * across / SIZE, x0 = Math.floor(cx), u = smooth(cx - x0), x1 = (x0 + 1) % across;
+          clumps[j * SIZE + i] = (cells[y0 * across + x0] * (1 - u) + cells[y0 * across + x1] * u) * (1 - v)
+            + (cells[y1 * across + x0] * (1 - u) + cells[y1 * across + x1] * u) * v - 0.5;
+        }
+      }
+      return { SIZE, clumps, powder, glint };
+    }
+
+    // Paints one still picture of snow lying on the top edge of a card and spilling over it.
+    // `amount` (0–1) is how much has settled.
+    function paintSnowCap(canvas, { w: cardW, radius, room, depth, seed }, amount, grain) {
+      const SIDE = 10;  // room beside the card
       const ABOVE = 30; // room above its top edge
-      const BELOW = 18; // room for the snow hanging over the front
+      const BELOW = 44; // room for the snow hanging over the front
       const w = cardW + SIDE * 2;
       const h = ABOVE + BELOW;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
       const pw = Math.round(w * ratio);
       const ph = Math.round(h * ratio);
       if (canvas.width !== pw || canvas.height !== ph) {
@@ -17292,61 +17472,85 @@
       }
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
-      canvas.style.left = -(card.clientLeft + SIDE) + 'px';
-      canvas.style.top = -(card.clientTop + ABOVE) + 'px';
+      canvas.style.left = -SIDE + 'px';
+      canvas.style.top = -ABOVE + 'px';
 
       const clamp = v => Math.min(1, Math.max(0, v));
       const smooth = v => { v = clamp(v); return v * v * (3 - 2 * v); };
       const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7 + seed) * 43758.5453; return n - Math.floor(n); };
-      const noise = (x, y = 0) => { // smooth random hills, 0–1
-        const xi = Math.floor(x), yi = Math.floor(y), u = smooth(x - xi), v = smooth(y - yi);
-        const top = hash(xi, yi) * (1 - u) + hash(xi + 1, yi) * u;
-        return y === yi ? top : top * (1 - v) + (hash(xi, yi + 1) * (1 - u) + hash(xi + 1, yi + 1) * u) * v;
+      const noise = (x, y) => { // smooth random hills, 0–1
+        const xi = Math.floor(x), u = smooth(x - xi);
+        return hash(xi, y) * (1 - u) + hash(xi + 1, y) * u;
       };
 
+      // Places where the snow has slid over the edge: one at each corner, the rest scattered. Never as low as the text.
+      const longest = Math.min(19, room * 0.6) * depth * amount ** 1.5;
+      const spills = [];
+      const addSpill = (at, half, length) => spills.push({ at, half, length: length * longest });
+      addSpill(3, 9 + hash(1, 40) * 7, 0.5 + hash(2, 40) * 0.5);
+      addSpill(cardW - 3, 9 + hash(3, 40) * 7, 0.5 + hash(4, 40) * 0.5);
+      const slots = Math.max(1, Math.round(cardW / 210));
+      for (let k = 0; k < slots; k++) {
+        if (hash(k, 41) < 0.3) continue;
+        const at = (k + 0.15 + hash(k, 42) * 0.7) * cardW / slots;
+        const half = 14 + hash(k, 43) ** 2 * 38;
+        const length = 0.2 + hash(k, 44) ** 1.5 * 0.8;
+        addSpill(at, half, length);
+        if (hash(k, 45) > 0.45) addSpill(at + half * (hash(k, 46) > 0.5 ? 1 : -1), half * 0.6, length * 0.55);
+      }
+
       // Outline of the snow in canvas pixels: its surface and its lower lip, column by column
-      const radius = parseFloat(getComputedStyle(card).borderTopLeftRadius) || 0;
+      const overhang = 3.5 * depth * amount;
       const surface = new Float32Array(pw + 1);
       const lip = new Float32Array(pw + 1);
       for (let i = 0; i <= pw; i++) {
         const x = i / ratio - SIDE;
         const fromEnd = Math.min(x, cardW - x);
-        const inCorner = Math.max(0, radius - Math.max(0, fromEnd));
-        const edge = ABOVE + radius - Math.sqrt(Math.max(0, radius * radius - inCorner * inCorner));
-        const hold = Math.sqrt(smooth((fromEnd - 1) / 34)); // little snow stays on the rounded corners
-        const drift = 6 + noise(x / 150) * 9.5 + noise(x / 47, 3) * 4 + noise(x / 13, 7) * 1.2;
-        const sag = 1.5 + noise(x / 62, 11) ** 2 * 8 + noise(x / 19, 17) * 2;
-        surface[i] = (edge - drift * hold * amount) * ratio;
-        lip[i] = (edge + sag * hold * amount) * ratio;
+        if (fromEnd <= -overhang) continue;
+        const inCorner = Math.min(radius, Math.max(0, radius - fromEnd));
+        const drop = radius - Math.sqrt(Math.max(0, radius * radius - inCorner * inCorner));
+        const hold = Math.sqrt(smooth((fromEnd + overhang) / 30)); // less snow stays on the rounded corners
+        const drift = (6 + noise(x / 150, 1) * 10 + noise(x / 47, 3) * 4 + noise(x / 13, 7) * 1.2) * depth;
+        const sag = (1.5 + noise(x / 62, 11) ** 2 * 8 + noise(x / 19, 17) * 2) * depth;
+        let slid = 0;
+        for (const spill of spills) {
+          const u = (x - spill.at) / spill.half;
+          if (u > -1 && u < 1) slid = Math.max(slid, spill.length * (1 - u * u) ** 1.4);
+        }
+        const high = ABOVE + drop * 0.7 - drift * hold * amount;
+        const low = ABOVE + drop * 0.94 + (sag * amount + slid) * hold;
+        const round = fromEnd < 0 ? Math.sqrt(Math.max(0, 1 - (fromEnd / overhang) ** 2)) : 1; // blunt, rounded tips
+        surface[i] = ((high + low) / 2 - (low - high) / 2 * round) * ratio;
+        lip[i] = ((high + low) / 2 + (low - high) / 2 * round) * ratio;
       }
 
       const ctx = canvas.getContext('2d');
       const image = ctx.createImageData(pw, ph);
       const px = image.data;
+      const mask = grain.SIZE - 1;
+      const shift = Math.floor(seed);
+      const reach = Math.round(3 * ratio);
       for (let i = 0; i < pw; i++) {
-        const x = i / ratio;
         const top = surface[i];
         const bottom = lip[i];
         if (bottom - top < 0.5) continue;
         // Light comes from the upper left, so slopes facing right are in shade
-        const reach = Math.round(3 * ratio);
-        const slope = (surface[Math.min(pw, i + reach)] - surface[Math.max(0, i - reach)]) / (2 * reach);
+        const slope = Math.max(-0.8, Math.min(0.8, (surface[Math.min(pw, i + reach)] - surface[Math.max(0, i - reach)]) / (2 * reach)));
         const from = Math.max(0, Math.floor(top - 2 * ratio));
         const to = Math.min(ph, Math.ceil(bottom + 7 * ratio));
         for (let j = from; j < to; j++) {
           const o = (j * pw + i) * 4;
-          const y = j / ratio;
-          const powder = hash(i, j) - 0.5;
+          const g = (j & mask) * grain.SIZE + ((i + shift) & mask);
+          const powder = grain.powder[g];
           const cover = clamp((j - top) / ratio + 0.5 + powder * 0.9) * clamp((bottom - j) / ratio + 0.5 + powder * 0.5);
           const contact = j > bottom - ratio ? 0.42 * (1 - clamp((j - bottom) / (6 * ratio))) ** 2 : 0; // shadow cast on the card
           if (cover <= 0) {
             px[o + 3] = contact * 255;
             continue;
           }
-          const depth = clamp((j - top) / (bottom - top));
-          const clumps = noise(x / 3.2, y / 2.4) - 0.5;
-          let shade = depth ** 1.5 * 0.8 + slope * 0.5 * (1 - depth * 0.6) + clumps * 0.17 + powder * 0.09;
-          if (depth < 0.75 && hash(i + 0.5, j + 9) > 0.9965) shade = -0.2; // a crystal catching the light
+          const low = clamp((j - top) / (bottom - top));
+          let shade = low * Math.sqrt(low) * 0.8 + slope * 0.5 * (1 - low * 0.6) + grain.clumps[g] * 0.17 + powder * 0.09;
+          if (low < 0.75 && grain.glint[g]) shade = -0.2;
           shade = clamp(shade + 0.05);
           const alpha = cover + contact * (1 - cover);
           const mix = cover / alpha;
@@ -17357,6 +17561,64 @@
         }
       }
       ctx.putImageData(image, 0, 0);
+    }
+
+    // Ice ferns growing out of the lower left corner (or the lower right when `mirrored`), used as a background image.
+    function paintFrost(mirrored) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 460;
+      canvas.height = 340;
+      const ctx = canvas.getContext('2d');
+      const { width: W, height: H } = canvas;
+      const between = (low, high) => low + Math.random() * (high - low);
+      if (mirrored) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+
+      const haze = ctx.createRadialGradient(0, H, 0, 0, H, W * 0.7);
+      haze.addColorStop(0, 'rgba(206, 227, 250, 0.20)');
+      haze.addColorStop(0.45, 'rgba(206, 227, 250, 0.06)');
+      haze.addColorStop(1, 'rgba(206, 227, 250, 0)');
+      ctx.fillStyle = haze;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.lineCap = 'round';
+      const fern = (x, y, angle, length, width, level) => {
+        const steps = Math.max(3, Math.round(length / 7));
+        const bend = between(-0.35, 0.35) / steps;
+        for (let k = 0; k < steps; k++) {
+          const left = 1 - k / steps;
+          const nx = x + Math.cos(angle) * length / steps;
+          const ny = y + Math.sin(angle) * length / steps;
+          ctx.strokeStyle = `rgba(226, 240, 255, ${(0.16 + 0.34 * left) * (level ? 0.75 : 1)})`;
+          ctx.lineWidth = Math.max(0.5, width * left);
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(nx, ny);
+          ctx.stroke();
+          x = nx;
+          y = ny;
+          angle += bend;
+          if (level < 2 && k) {
+            [-1, 1].forEach(side => {
+              if (Math.random() < 0.85) fern(x, y, angle + side * between(0.85, 1.1), length * left * between(0.2, 0.36), width * 0.6, level + 1);
+            });
+          }
+        }
+      };
+      for (let k = 0; k < 7; k++) { // along the bottom, then up the side; longest nearest the corner
+        const along = k / 7;
+        fern(along * W * 0.8, H, -Math.PI / 2 + between(0.1, 0.75), H * (0.62 - along * 0.45) * between(0.7, 1.1), 1.8, 0);
+        fern(0, H - along * H * 0.85, -between(0.15, 0.8), W * (0.5 - along * 0.36) * between(0.7, 1.1), 1.8, 0);
+      }
+
+      // Fade towards the middle of the card
+      ctx.globalCompositeOperation = 'destination-in';
+      const fade = ctx.createRadialGradient(0, H, 0, 0, H, W * 0.95);
+      fade.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      fade.addColorStop(0.4, 'rgba(0, 0, 0, 0.75)');
+      fade.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, 0, W, H);
+      return canvas;
     }
   </script>
 
