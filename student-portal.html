@@ -2991,6 +2991,10 @@
       border-left-color: #8a7040;
     }
     
+    .payment-item.canceled {
+      border-left-color: #6b7280;
+    }
+    
     .payment-date {
       font-family: var(--font-sans);
       font-weight: 600;
@@ -3040,6 +3044,12 @@
       background: rgba(138, 112, 64, 0.15);
       color: #c4a060;
       border: 1px solid rgba(138, 112, 64, 0.25);
+    }
+    
+    .status-badge.canceled {
+      background: rgba(148, 156, 172, 0.12);
+      color: #aab2c0;
+      border: 1px solid rgba(148, 156, 172, 0.28);
     }
     
     .status-badge.excused {
@@ -4557,6 +4567,7 @@
     .payment-item.unpaid  { border-left-color: #c04040 !important; }
     .payment-item.absent  { border-left-color: #b08040 !important; }
     .payment-item.excused { border-left-color: #10b981 !important; }
+    .payment-item.canceled { border-left-color: #6b7280 !important; }
 
     /* ── Status badges: pill style ── */
     .status-badge {
@@ -9507,7 +9518,7 @@
       // Force-add any manually enrolled dates not already in scheduledDates.
       // These bypass both the created_at filter AND the day-of-week check.
       manualEnrollDates.forEach(d => {
-        if (!isStudentActiveOnDate(d)) return;
+        if (!isStudentActiveOnDate(d) || skippedDates.has(d)) return;
         if (!scheduledDates.includes(d) && d <= todayDateStr && d >= PORTAL_HISTORY_FLOOR_STR) {
           scheduledDates.push(d);
         }
@@ -9709,6 +9720,30 @@
         });
       }
 
+      // ── Canceled classes — display only. They stay out of scheduledDates, so they never count as debt or absence.
+      // Every cancellation since the student joined the group is listed, including upcoming ones.
+      const canceledClasses = [];
+      const collectCanceled = (dates, group, since, isListed) => {
+        dates.forEach(date => {
+          if (since && date < since && !manualEnrollDates.has(date)) return;
+          if (!isStudentActiveOnDate(date) || ignoredDates.has(date) || isListed(date)) return;
+          canceledClasses.push({ date, group });
+        });
+      };
+      const joinedStr = String(student.start_date || student.created_at || PORTAL_HISTORY_FLOOR_STR).split('T')[0];
+      // group_since later than the account's creation day means the student moved here from another group
+      const groupSinceStr = String(student.group_since || '').split('T')[0];
+      const createdStr = student.created_at
+        ? new Date(student.created_at).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
+        : '';
+      const movedIn = !!createdStr && groupSinceStr > createdStr && groupSinceStr > joinedStr;
+      collectCanceled(skippedDates, normalizedGroup, movedIn ? groupSinceStr : joinedStr, date => scheduledDates.includes(date));
+      if (secondaryGroup) {
+        const secondaryJoinedStr = student.secondary_group_since ? String(student.secondary_group_since).split('T')[0] : joinedStr;
+        collectCanceled(secondarySkippedDates, secondaryGroup, secondaryJoinedStr,
+          date => secondaryIgnoredDates.has(date) || crossGroupClasses.some(c => c.date === date && c.group === secondaryGroup));
+      }
+
       const unpaidAmount = unpaidClasses.reduce((sum, c) => sum + (c.amount || 0), 0);
       debugLog(`💰 FINAL: $${unpaidAmount} (${unpaidClasses.length} unpaid classes)`);
       return {
@@ -9716,6 +9751,7 @@
         unpaidClasses,
         partialCreditByDate,
         absentClasses,
+        canceledClasses,
         crossGroupClasses,
         paidDates,
         secondaryPaidDates: secondaryPaidDatesOut,
@@ -9739,6 +9775,7 @@
   let ignoredDatesSet = new Set();
   let scheduledDatesForUI = [];
   let prRecordsForUI = [];
+  let canceledClassesForUI = []; // Canceled classes, shown in the list but never billed
   let crossGroupClassesForUI = []; // One-time classes in a group other than the student's home group
   let partialCreditByDateForUI = new Map(); // date -> credit amount already applied toward that class
       
@@ -9839,6 +9876,7 @@
   ignoredDatesSet      = result.ignoredDates  || new Set();
   scheduledDatesForUI  = result.scheduledDates || [];
   prRecordsForUI       = result.prRecords     || [];
+  canceledClassesForUI = result.canceledClasses || [];
   crossGroupClassesForUI = result.crossGroupClasses || [];
   partialCreditByDateForUI = result.partialCreditByDate || new Map();
         
@@ -10215,6 +10253,11 @@
         } else {
           allEntries.push({ date: classDate, type: 'unpaid', amount: cg.amount, statusText: 'Unpaid', statusClass: 'unpaid', group: cg.group });
         }
+      });
+      
+      canceledClassesForUI.forEach(({ date, group }) => {
+        const [y, m, d] = date.split('-').map(Number);
+        allEntries.push({ date: new Date(y, m - 1, d), type: 'canceled', amount: 0, statusText: 'Canceled', statusClass: 'canceled', group });
       });
       
       // 🔁 FINAL SAFETY: Deduplicate by date + status (+ group, so a cross-group
