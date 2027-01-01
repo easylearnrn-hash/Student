@@ -195,7 +195,7 @@ async function loadDataset(): Promise<Dataset> {
   const [students, visibility, groups, payments, paymentRecords, manualEnrollments, absences, skipped, credits] = await Promise.all([
     fetchAll(() => sb.from('students').select('*').order('id')),
     fetchAll(() => sb.from('student_visibility_history').select('id, student_id, visible, effective_date').order('effective_date').order('id')),
-    one(sb.from('groups').select('*').eq('active', true).order('group_name')),
+    one(sb.from('groups').select('*').order('group_name')),
     fetchAll(() => sb.from('payments').select('*').order('id', { ascending: false })),
     fetchAll(() => sb.from('payment_records').select('*').in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
     one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('payment_method', 'manual_enrollment')),

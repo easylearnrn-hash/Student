@@ -913,7 +913,7 @@
           supabaseClient.from('students').select('id, name, email, group_name, price_per_class'),
           supabaseClient
             .from('payment_records')
-            .select('id, student_id, date, amount, status, payment_method, notes, created_at')
+            .select('id, student_id, date, amount, status, payment_method, class_group, notes, created_at')
             .eq('status', 'paid')
             .order('created_at', { ascending: false })
             .limit(500),
@@ -924,7 +924,7 @@
             .limit(500),
           supabaseClient
             .from('sent_emails')
-            .select('id, metadata, sent_at')
+            .select('id, subject')
             .eq('email_type', 'payment_receipt')
             .order('sent_at', { ascending: false })
             .limit(1000),
@@ -932,15 +932,6 @@
 
         // Build students map
         (studentsRes.data || []).forEach(s => { studentsMap[s.id] = s; });
-
-        // Build set of already-sent receipt keys
-        sentReceiptsSet.clear();
-        (sentRes.data || []).forEach(e => {
-          const meta = e.metadata;
-          if (meta?.payment_record_id) sentReceiptsSet.add(`pr-${meta.payment_record_id}`);
-          if (meta?.auto_payment_id)   sentReceiptsSet.add(`ap-${meta.auto_payment_id}`);
-        });
-        debugLog('Sent receipt keys:', [...sentReceiptsSet]);
 
         // Build unified payment list
         const combined = [];
@@ -956,6 +947,7 @@
             classDate:     pr.date,
             amount:        Number(pr.amount) || 0,
             method:        pr.payment_method || 'cash',
+            classGroup:    pr.class_group || '',
             notes:         pr.notes || '',
             recordedAt:    pr.created_at,
           });
@@ -982,6 +974,10 @@
         combined.sort((a, b) => new Date(b.recordedAt) - new Date(a.recordedAt));
 
         allPayments = combined;
+
+        // A receipt is logged with its number in the subject: "Payment Receipt #M01234 …"
+        const sentNumbers = new Set((sentRes.data || []).map(e => (String(e.subject || '').match(/#([AM]\S+)/) || [])[1]).filter(Boolean));
+        sentReceiptsSet = new Set(combined.filter(p => sentNumbers.has(generateReceiptNumber(p))).map(p => p.key));
         applyFilters();
         updateStats();
         document.getElementById('btnSendAll').disabled = false;
@@ -1116,7 +1112,7 @@
               <div class="student-avatar">${initials}</div>
               <div>
                 <div class="student-name">${escHtml(student.name)}</div>
-                <div class="student-group">${student.group_name ? 'Group ' + student.group_name : 'No group'} · ${escHtml(cleanEmail || 'No email')}</div>
+                <div class="student-group">${p.classGroup || student.group_name ? 'Group ' + escHtml(p.classGroup || student.group_name) : 'No group'} · ${escHtml(cleanEmail || 'No email')}</div>
               </div>
             </div>
           </td>
@@ -1163,7 +1159,7 @@
         method:        payment.method,
         receiptNumber,
         recordedAt:    payment.recordedAt,
-        groupName:     student.group_name || '',
+        groupName:     payment.classGroup || student.group_name || '',
       });
 
       pendingReceipt = { payment, student, cleanEmail, receiptNumber, html };
@@ -1235,16 +1231,7 @@
           resend_id:       resendId,
           delivery_status: 'delivered',
           status:          'sent',
-          sent_at:         new Date().toISOString(),
-          metadata: {
-            student_id:       student.id,
-            student_name:     student.name,
-            receipt_number:   receiptNumber,
-            amount:           payment.amount,
-            class_date:       payment.classDate,
-            method:           payment.method,
-            ...(payment.source === 'manual' ? { payment_record_id: payment.id } : { auto_payment_id: payment.id }),
-          },
+          sent_at:         new Date().toISOString()
         }]);
 
         // Update local state
@@ -1295,7 +1282,7 @@
           method:        payment.method,
           receiptNumber,
           recordedAt:    payment.recordedAt,
-          groupName:     student.group_name || '',
+          groupName:     payment.classGroup || student.group_name || '',
         });
 
         try {
@@ -1326,15 +1313,7 @@
             resend_id:       resendId,
             delivery_status: 'delivered',
             status:          'sent',
-            sent_at:         new Date().toISOString(),
-            metadata: {
-              student_id:     student.id,
-              receipt_number: receiptNumber,
-              amount:         payment.amount,
-              class_date:     payment.classDate,
-              method:         payment.method,
-              ...(payment.source === 'manual' ? { payment_record_id: payment.id } : { auto_payment_id: payment.id }),
-            },
+            sent_at:         new Date().toISOString()
           }]);
 
           sentReceiptsSet.add(payment.key);

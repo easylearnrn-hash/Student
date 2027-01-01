@@ -1450,6 +1450,7 @@
         padding-bottom: 8px; border-bottom: 1px solid rgba(196,164,95,0.1);
       }
       .profile-field { margin-bottom: 18px; }
+      .second-group-note { margin-top: 8px; font-size: 12px; line-height: 1.5; color: rgba(245, 240, 232, 0.6); }
       .profile-field-label {
         font-family: var(--font-sans); font-size: 10px; font-weight: 600;
         text-transform: uppercase; letter-spacing: 0.1em;
@@ -2770,8 +2771,9 @@
               </div>
 
               <div class="profile-field">
-                <div class="profile-field-label">Second Group <span style="opacity:0.6;text-transform:none;letter-spacing:0;">(optional — class times must not overlap)</span></div>
+                <div class="profile-field-label">Second Group</div>
                 <div class="group-selector" id="secondaryGroupButtons"></div>
+                <div class="second-group-note" id="secondaryGroupNote"></div>
               </div>
 
               <div class="profile-section-title" style="margin-top:22px;">Visibility</div>
@@ -3137,6 +3139,25 @@
         return sessions;
       }
 
+      // The group's classes on one day, weekly and one-time, with their start in minutes (null when it cannot be read)
+      function groupSessionsOn(group, dateStr) {
+        const dow = new Date(`${dateStr}T12:00:00`).getDay();
+        return [
+          ...parseGroupWeeklySessions(scheduleOnDate(group, dateStr)).filter(session => session.dow === dow),
+          ...(Array.isArray(group?.one_time_schedules) ? group.one_time_schedules : [])
+            .filter(ot => ot && String(ot.date || '').substring(0, 10) === dateStr)
+            .map(ot => ({ dow, start: parseClassTimeToMinutes(ot.time) }))
+        ];
+      }
+
+      // Has today's class of this group begun in Los Angeles?
+      function groupClassHasStarted(group) {
+        const clock = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Los_Angeles', hourCycle: 'h23', hour: 'numeric', minute: 'numeric'
+        }).formatToParts(new Date()).map(part => [part.type, Number(part.value)]));
+        return groupSessionsOn(group, laToday()).some(session => session.start == null || session.start <= clock.hour * 60 + clock.minute);
+      }
+
       function groupClassTimesOverlap(sessionA, sessionB) {
         // A time that cannot be read is treated as a clash so a double-booking is never allowed silently.
         if (sessionA.start == null || sessionB.start == null) return true;
@@ -3155,7 +3176,7 @@
         const promise = (async () => {
           const { data, error } = await supabaseClient
             .from('groups')
-            .select('group_name, schedule, one_time_schedules');
+            .select('group_name, schedule, schedule_history, one_time_schedules');
           if (error) throw error;
           return new Map((data || []).map(g => [canonicalizeGroupCode(g.group_name || ''), g]));
         })();
@@ -3223,23 +3244,38 @@
           .filter(code => code !== primary);
         if (secondary && !codes.includes(secondary)) codes.push(secondary);
 
+        const note = document.getElementById('secondaryGroupNote');
         if (!primary) {
-          container.innerHTML = '<div style="font-size:12px;color:rgba(255,255,255,0.5);">Choose a main group first.</div>';
+          container.innerHTML = '';
+          note.textContent = 'Choose a main group first.';
           return;
         }
+        note.textContent = !secondary ? 'Optional. Class times must not overlap.'
+          : `In Group ${secondary} since ${longDate(currentStudent.secondaryGroupSince || laToday())}. Press ${secondary} again to remove it.`;
 
         container.innerHTML = codes.map(code => `
           <button class="group-btn${code === secondary ? ' active' : ''}" onclick="selectSecondaryGroup('${code}', this)">${code}</button>
         `).join('');
       }
 
-      async function selectSecondaryGroup(letter, btn) {
-        if (!currentStudent) return;
+      // "Monday 8:00 PM, Wednesday 8:00 PM", and whether the group has a class today
+      async function describeGroupClasses(code) {
+        const group = (await loadAllGroupSchedules()).get(code) || {};
+        const today = laToday();
+        return {
+          times: group.schedule || 'no weekly classes yet',
+          meetsToday: groupSessionsOn(group, today).length > 0
+        };
+      }
+
+      async function selectSecondaryGroup(letter) {
+        const student = currentStudent; // another profile may be open by the time the answers below arrive
+        if (!student) return;
 
         try {
           const code = canonicalizeGroupCode(letter);
-          const primary = canonicalizeGroupCode(currentStudent.groupCode || '');
-          const current = canonicalizeGroupCode(currentStudent.secondaryGroupCode || '');
+          const primary = canonicalizeGroupCode(student.groupCode || '');
+          const current = canonicalizeGroupCode(student.secondaryGroupCode || '');
 
           if (!primary) {
             await customAlert('Main Group Required', 'Choose the main group before adding a second group.');
@@ -3250,11 +3286,11 @@
           if (code === current) {
             const confirmed = await customConfirm(
               'Remove Second Group?',
-              `Remove ${currentStudent.name} from Group ${code}? Notes they already had access to stay visible, and any unpaid Group ${code} classes are kept as debt.`
+              `Remove ${student.name} from Group ${code}? Notes they already had access to stay visible, unpaid Group ${code} classes are kept as debt, and classes paid ahead move to Group ${primary}.`
             );
             if (!confirmed) return;
-            currentStudent.secondaryGroupCode = null;
-            currentStudent.secondaryGroupSince = null;
+            student.secondaryGroupCode = null;
+            student.secondaryGroupSince = null;
           } else {
             if (code === primary) return;
             if (!activeGroupCodes.includes(code)) {
@@ -3263,14 +3299,24 @@
             }
             const conflict = await findGroupScheduleConflict(primary, code);
             if (conflict) {
-              await customAlert('Schedules Overlap', `${currentStudent.name} cannot be in both groups: ${conflict}.`, 'error');
+              await customAlert('Schedules Overlap', `${student.name} cannot be in both groups: ${conflict}.`, 'error');
               return;
             }
-            currentStudent.secondaryGroupCode = code;
-            currentStudent.secondaryGroupSince = null; // saveStudent stamps the join date
+            const { times, meetsToday } = await describeGroupClasses(code);
+            const charge = student.isFree ? 'This student is free, so nothing is charged.'
+              : `Group ${code} classes are charged at ${formatMoney(student.price_per_class)} each, starting today, ${longDate(laToday())}${meetsToday ? " (today's class is included)" : ''}.`;
+            const confirmed = await customConfirm(
+              current ? 'Change Second Group?' : 'Add Second Group?',
+              (current
+                ? `Move ${student.name}'s second group from Group ${current} to Group ${code} (${times})? Unpaid Group ${current} classes are kept as debt, and classes paid ahead move to Group ${primary}. `
+                : `Add ${student.name} to Group ${code} (${times}) as well as Group ${primary}? `) + charge
+            );
+            if (!confirmed) return;
+            student.secondaryGroupCode = code;
+            student.secondaryGroupSince = null; // the database stamps the join date
           }
 
-          const result = await saveStudent(currentStudent);
+          const result = await saveStudent(student);
           if (!result) {
             return; // saveStudent already put the old group back and told the admin
           }
@@ -3882,6 +3928,10 @@
         return Number(clean.replace(/,/g, ''));
       }
 
+      function longDate(dateStr) {
+        return new Date(`${dateStr}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+      }
+
       function formatMoney(value) {
         const amount = toNumericAmount(value);
         return `${amount < 0 ? '-' : ''}$${Math.abs(amount).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 })}`;
@@ -3927,10 +3977,16 @@
         if (students.some(s => s.id === studentToOpen)) openRequestedStudent();
         else loadStudents();
       });
+      // Student-Manager.html#student-12 opens a profile, #resume-12 opens the window that makes a paused student active
+      let linkToOpen = location.hash.match(/^#(student|resume)-(\d+)$/);
       function openRequestedStudent() {
-        const id = studentToOpen;
-        studentToOpen = null;
-        if (id) openModal(id);
+        const id = studentToOpen || Number(linkToOpen?.[2]);
+        const resume = !studentToOpen && linkToOpen?.[1] === 'resume';
+        studentToOpen = linkToOpen = null;
+        if (!id || !students.some(s => s.id === id)) return;
+        if (!resume) return void openModal(id);
+        openStatusDialog(id);
+        if (statusDialog.student.status !== 'active') chooseStatus('active');
       }
 
       async function loadStudents() {
@@ -4127,7 +4183,8 @@
       // explicit "added to class" row for the old group (the same record Calendar's "Add student to class"
       // writes). Days that are paid, absent, ignored, cancelled by the old group, credited or while the student
       // was paused are left alone. Returns the dates (dryRun = only report them).
-      async function keepOldGroupDebtOnMove(student, oldGroupCode, previousStartDate, dryRun, homeGroupCode = null) {
+      // todayToo: also keep today's class once it has started (for a student who leaves the group today).
+      async function keepOldGroupDebtOnMove(student, oldGroupCode, previousStartDate, dryRun, homeGroupCode = null, todayToo = false) {
         const FLOOR = '2026-05-01'; // debt floor shared with student-portal / Calendar
         const toDay = value => String(value || '').split('T')[0];
         const todayLA = new Intl.DateTimeFormat('en-CA', {
@@ -4181,6 +4238,7 @@
           const day = toDay(ot && ot.date);
           if (day && day >= fromDate && day < todayLA) classDates.add(day);
         });
+        if (todayToo && todayLA >= fromDate && groupClassHasStarted(group)) classDates.add(todayLA);
         (skippedRes.data || []).forEach(r => classDates.delete(toDay(r.class_date)));
         (absencesRes.data || []).forEach(r => classDates.delete(toDay(r.class_date)));
         (creditsRes.data || []).forEach(r => {
@@ -4226,6 +4284,126 @@
 
         await insertKeptOldGroupDebtRows(student.id, oldGroupCode, dates);
         return dates;
+      }
+
+      // Classes of a left group that were already paid for and are still to come: each payment moves to the student's next
+      // unpaid class of the main group. Returns { moved: [{ from, to }], failed: [date] }.
+      async function movePaidAheadClasses(row, leftGroupCode) {
+        const moved = [];
+        const failed = [];
+        const toDay = value => String(value || '').split('T')[0];
+        const homeCode = canonicalizeGroupCode(row.group_name || '');
+        const secondCode = canonicalizeGroupCode(row.secondary_group_name || '');
+        const today = laToday();
+        const [groupRes, skippedRes, recordsRes, creditsRes, absencesRes, paymentsRes] = await Promise.all([
+          supabaseClient.from('groups').select('group_name, schedule, schedule_history, one_time_schedules'),
+          supabaseClient.from('skipped_classes').select('group_name, class_date').gte('class_date', today),
+          supabaseClient.from('payment_records').select('id, date, status, payment_method, class_group, notes').eq('student_id', row.id).gte('date', today),
+          supabaseClient.from('credit_payments').select('id, class_date, applied_class_date, class_group, note').eq('student_id', row.id),
+          supabaseClient.from('student_absences').select('class_date').eq('student_id', row.id).gte('class_date', today),
+          supabaseClient.from('payments').select('id, for_class, for_class_dates').or(`student_id.eq.${row.id},linked_student_id.eq.${row.id}`)
+        ]);
+        const broken = [groupRes, skippedRes, recordsRes, creditsRes, absencesRes, paymentsRes].find(r => r.error);
+        if (broken) throw broken.error;
+
+        const groupOf = code => (groupRes.data || []).find(g => canonicalizeGroupCode(g.group_name || '') === code) || {};
+        const left = groupOf(leftGroupCode);
+        const home = groupOf(homeCode);
+        const meets = (group, day) => groupSessionsOn(group, day).length > 0;
+        const isAhead = day => day > today || (day === today && !groupClassHasStarted(left));
+        // A payment without a group still pays for its day when one of the student's groups meets then
+        const isStranded = (day, tag) => isAhead(day) && (tag
+          ? canonicalizeGroupCode(tag) === leftGroupCode
+          : meets(left, day) && !meets(home, day) && !(secondCode && meets(groupOf(secondCode), day)));
+
+        const records = recordsRes.data || [];
+        const isIgnored = r => String(r.status).toLowerCase() === 'ignored' || String(r.payment_method).toLowerCase() === 'ignored';
+        const isPayment = r => String(r.status || '').toLowerCase() === 'paid' && !['excused', 'ignored', 'manual_enrollment'].includes(String(r.payment_method || '').toLowerCase());
+        const zelleDates = p => [].concat(p.for_class_dates ?? p.for_class ?? []).map(toDay).filter(Boolean);
+        const credits = (creditsRes.data || []).map(c => ({ ...c, day: toDay(c.applied_class_date || c.class_date) }));
+
+        const sources = [
+          ...records.filter(r => isPayment(r) && isStranded(toDay(r.date), r.class_group)).map(r => ({ table: 'payment_records', day: toDay(r.date), id: r.id,
+            change: to => ({ date: to, class_group: null, notes: [r.notes, movedNote(toDay(r.date))].filter(Boolean).join(' | ') }) })),
+          ...credits.filter(c => isStranded(c.day, c.class_group)).map(c => ({ table: 'credit_payments', day: c.day, id: c.id,
+            change: to => ({ applied_class_date: to, class_group: null, note: [c.note, movedNote(c.day)].filter(Boolean).join(' | ') }) })),
+          ...(paymentsRes.data || []).flatMap(p => zelleDates(p).filter(day => isStranded(day, null)).map(day => ({ table: 'payments', day, id: p.id,
+            change: to => { p.for_class_dates = zelleDates(p).map(d => (d === day ? to : d)).sort(); return { for_class_dates: p.for_class_dates }; } })))
+        ].sort((a, b) => a.day.localeCompare(b.day));
+        function movedNote(day) { return `Moved from ${day} (left Group ${leftGroupCode})`; }
+        if (!sources.length) return { moved, failed };
+
+        // Main-group days that already have an answer
+        const taken = new Set([
+          ...(skippedRes.data || []).filter(r => canonicalizeGroupCode(r.group_name || '') === homeCode).map(r => toDay(r.class_date)),
+          ...(absencesRes.data || []).map(r => toDay(r.class_date)),
+          ...records.filter(r => isIgnored(r) || (['paid', 'excused'].includes(String(r.status).toLowerCase()) && (!r.class_group || canonicalizeGroupCode(r.class_group) === homeCode))).map(r => toDay(r.date)),
+          ...credits.filter(c => !c.class_group || canonicalizeGroupCode(c.class_group) === homeCode).map(c => c.day),
+          ...(paymentsRes.data || []).flatMap(zelleDates)
+        ]);
+        const nextHomeClass = () => {
+          const d = new Date(`${today}T12:00:00Z`);
+          for (let i = 0; i < 120; i++, d.setUTCDate(d.getUTCDate() + 1)) {
+            const day = d.toISOString().slice(0, 10);
+            if (!taken.has(day) && meets(home, day)) return day;
+          }
+          return null;
+        };
+
+        for (const source of sources) {
+          const target = nextHomeClass();
+          if (!target) { failed.push(source.day); continue; }
+          const { data, error } = await supabaseClient.from(source.table).update(source.change(target)).eq('id', source.id).select('id');
+          if (error || !data || !data.length) {
+            console.error('❌ Could not move a payment:', error);
+            failed.push(source.day);
+            continue;
+          }
+          taken.add(target);
+          moved.push({ from: source.day, to: target });
+        }
+        return { moved, failed };
+      }
+
+      // One sentence about payments that were moved after leaving a group
+      async function describePaidAhead(row, leftGroupCode) {
+        let result;
+        try {
+          result = await movePaidAheadClasses(row, leftGroupCode);
+        } catch (error) {
+          console.error('❌ Could not check classes paid ahead:', error);
+          return ` Classes already paid ahead could not be checked: look at upcoming Group ${leftGroupCode} payments in Payment Records.`;
+        }
+        return (result.moved.length ? ` Paid ahead and moved: ${result.moved.map(m => `${m.from} now pays ${m.to}`).join(', ')}.` : '') +
+          (result.failed.length ? ` These paid classes could not be moved, so please move them yourself: ${result.failed.join(', ')}.` : '');
+      }
+
+      // Unpaid classes before today that stay owed when the main group starts again from today: those of the second group,
+      // and classes the student was added to. As [{ date, group }].
+      async function getOlderUnpaidOutsideMainGroup(student) {
+        const today = laToday();
+        const row = { ...student._row, status: student.status };
+        const second = student.secondaryGroupCode
+          ? await keepOldGroupDebtOnMove(row, student.secondaryGroupCode, student.secondaryGroupSince || student.start_date, true, student.groupCode)
+          : [];
+        const added = (await calculateDebtors([student], { includeHidden: true })).flatMap(debtor => debtor.added);
+        return [...second.map(date => ({ date, group: student.secondaryGroupCode })), ...added].filter(unit => unit.date < today)
+          .sort((a, b) => a.date.localeCompare(b.date));
+      }
+
+      // Clears those classes without touching anything paid. "Remove excuse" in the Calendar brings one back.
+      async function excuseClasses(student, units, reason) {
+        if (!units.length) return;
+        const { error } = await supabaseClient.from('payment_records').insert(units.map(({ date, group }) => ({
+          student_id: student.id,
+          date,
+          amount: 0,
+          status: 'paid',
+          payment_method: 'excused',
+          notes: reason,
+          class_group: group === student.groupCode ? null : group
+        })));
+        if (error) throw error;
       }
 
       // Writes the "added to class" rows that keep a left group's unpaid classes as debt.
@@ -4504,7 +4682,7 @@
           // This only reads (dryRun), so nothing is written unless the update succeeds.
           let keepSecondaryPromise = null;
           if (removedSecondaryCode) {
-            keepSecondaryPromise = keepOldGroupDebtOnMove({ ...current, ...changes }, removedSecondaryCode, removedSecondarySince, true, groupCode);
+            keepSecondaryPromise = keepOldGroupDebtOnMove({ ...current, ...changes }, removedSecondaryCode, removedSecondarySince, true, groupCode, true);
             keepSecondaryPromise.catch(() => {}); // outcome is handled after the save
           }
 
@@ -4532,6 +4710,7 @@
               keepSecondaryFailed = true;
               console.warn('⚠️ keepOldGroupDebtOnMove (second group) failed:', e);
             }
+            const paidAhead = await describePaidAhead(savedRow, removedSecondaryCode);
             // Informational only: not awaited, so the screen refreshes immediately instead of waiting for "OK"
             customAlert(
               'Second Group Removed',
@@ -4540,7 +4719,7 @@
                 ? `Group ${removedSecondaryCode} classes could not be checked: open the Calendar and use "Add student to class" for any Group ${removedSecondaryCode} class the student still owes.`
                 : keptSecondaryDates.length
                   ? `Unpaid Group ${removedSecondaryCode} classes were kept as debt: ${keptSecondaryDates.join(', ')}.`
-                  : `There are no unpaid Group ${removedSecondaryCode} classes.`)
+                  : `There are no unpaid Group ${removedSecondaryCode} classes.`) + paidAhead
             );
           }
 
@@ -4554,12 +4733,13 @@
             let keptDates = [];
             let keepFailed = false;
             try {
-              keptDates = await keepOldGroupDebtOnMove(savedRow, movedFromGroupCode, movedFromStartDate, false);
+              keptDates = await keepOldGroupDebtOnMove(savedRow, movedFromGroupCode, movedFromStartDate, false, null, true);
             } catch (e) {
               keepFailed = true;
               console.warn('⚠️ keepOldGroupDebtOnMove failed:', e);
             }
             const startShown = String(savedRow.start_date || '').split('T')[0];
+            const paidAhead = await describePaidAhead(savedRow, movedFromGroupCode);
             await customAlert(
               'Group Changed',
               `${student.name} moved from Group ${movedFromGroupCode} to Group ${groupCode}. Group ${groupCode} classes count as debt from ${startShown} (today's class included), so past weeks are not charged to the new group. ` +
@@ -4567,7 +4747,7 @@
                 ? `Group ${movedFromGroupCode} classes could not be checked: open the Calendar and use "Add student to class" for any Group ${movedFromGroupCode} class the student still owes.`
                 : keptDates.length
                   ? `Unpaid Group ${movedFromGroupCode} classes were kept as debt: ${keptDates.join(', ')}.`
-                  : `There are no unpaid Group ${movedFromGroupCode} classes.`)
+                  : `There are no unpaid Group ${movedFromGroupCode} classes.`) + paidAhead
             );
           }
           return savedRow;
@@ -4809,7 +4989,8 @@
       }
 
       // The unpaid classes of each student as money owed: [{ id, name, debt }]
-      async function calculateDebtors(sourceStudents) {
+      // Each debtor also lists `added`: unpaid classes the student was added to by hand, as [{ date, group }].
+      async function calculateDebtors(sourceStudents, { includeHidden = false } = {}) {
         const FLOOR = '2026-05-01';
         const daysOfWeek = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -5109,7 +5290,7 @@
         const debtors = [];
         payingStudents.forEach(student => {
           const sid = String(student.id);
-          if (ignoredDebtIds.has(sid)) return;
+          if (!includeHidden && ignoredDebtIds.has(sid)) return;
 
           const pricePerClass = parseFloat(student.price_per_class) || 0;
           if (pricePerClass <= 0) return;
@@ -5124,6 +5305,7 @@
 
           // Unpaid classes of ONE group. The second group is billed on its own: a payment tagged with that group
           // (or an untagged one for a day the main group has no class) pays it.
+          const added = [];
           const countUnpaidForGroup = (groupCode, isSecondary) => {
           const groupData = schedulesByGroup.get(groupCode) || {};
           const hasSchedule = !!(groupData.schedule || (groupData.schedule_history || []).length);
@@ -5206,6 +5388,7 @@
             if (absentDates.has(dateStr)) return;
             if (paidDates.has(dateStr)) return;
             unpaidCount++;
+            if (manualEnrollDates.has(dateStr)) added.push({ date: dateStr, group: groupCode });
           });
           return unpaidCount;
           };
@@ -5220,11 +5403,12 @@
             if (ignoredByStudent.get(sid).has(date) || (absencesByStudent.get(sid) || new Set()).has(date)) return;
             if (guestPaidByStudent.get(sid).has(key) || (paidByStudent.get(sid).has(date) && !primaryMeetsOn(date))) return;
             unpaidCount++;
+            added.push({ date, group });
           });
 
           const debt = unpaidCount * pricePerClass;
           if (debt > 0) {
-            debtors.push({ id: student.id, name: student.name, debt });
+            debtors.push({ id: student.id, name: student.name, debt, added });
           }
         });
 
@@ -5377,15 +5561,18 @@
           if (!student.isFree && !student.showInCalendar) details.push('<p>They will be shown in the Calendar again.</p>');
           if (!student.isFree && !(student.price_per_class > 0)) details.push('<p class="status-warning">Their price per class is $0. Set it in their profile, or they will not be charged.</p>');
           if (owed === 'loading') details.push('<p>Checking for older unpaid classes…</p>');
-          else if (owed === 'failed') details.push('<p class="status-warning">Older unpaid classes could not be checked, so they will not be kept. Cancel and try again to keep them.</p>');
-          else if (owed && owed.dates.length) details.push(`
+          else if (owed === 'failed') details.push('<p class="status-warning">Older unpaid classes could not be checked. Close this window and try again.</p>');
+          const older = owed && owed.dates
+            ? [...owed.dates.map(date => ({ date, group: student.groupCode })), ...owed.others].sort((a, b) => a.date.localeCompare(b.date)) : [];
+          const label = unit => unit.date + (older.some(other => other.group !== student.groupCode) ? ` (${unit.group})` : '');
+          if (older.length) details.push(`
             <label class="status-keep">
               <input type="checkbox" id="statusKeepOwed" ${owed.keep ? 'checked' : ''} onchange="statusDialog.owed.keep = this.checked" />
-              <span>Keep what they owed before: ${owed.dates.length} unpaid class${owed.dates.length === 1 ? '' : 'es'}, ${formatMoney(owed.dates.length * student.price_per_class)} <em>${owed.dates.join(', ')}</em></span>
+              <span>Keep what they owed before: ${older.length} unpaid class${older.length === 1 ? '' : 'es'}, ${formatMoney(older.length * student.price_per_class)} <em>${older.map(label).join(', ')}</em></span>
             </label>`);
         }
         document.getElementById('statusDetails').innerHTML = details.join('');
-        document.getElementById('statusSaveBtn').disabled = next === student.status || owed === 'loading' || !!statusDialog.saving;
+        document.getElementById('statusSaveBtn').disabled = next === student.status || (next === 'active' && (owed === 'loading' || owed === 'failed')) || !!statusDialog.saving;
       }
 
       async function chooseStatus(next) {
@@ -5398,7 +5585,7 @@
           try {
             const dates = await keepOldGroupDebtOnMove(
               { ...dialog.student._row, status: dialog.student.status }, dialog.student.groupCode, dialog.student.start_date, true);
-            dialog.owed = { dates, keep: true };
+            dialog.owed = { dates, others: await getOlderUnpaidOutsideMainGroup(dialog.student), keep: true };
           } catch (error) {
             console.error('❌ Could not check older unpaid classes:', error);
             dialog.owed = 'failed';
@@ -5433,6 +5620,14 @@
             await customAlert('Older Classes Not Kept', `${student.name} is active, but these unpaid classes could not be kept: ${owed.dates.join(', ')}. Add them in the Calendar with "Add student to class".`);
           }
         }
+        if (next === 'active' && owed && !owed.keep && owed.others.length) {
+          try {
+            await excuseClasses(student, owed.others, 'Cleared when the student was resumed');
+          } catch (error) {
+            console.error('❌ Could not clear older unpaid classes:', error);
+            await customAlert('Older Classes Not Cleared', `${student.name} is active, but these older classes are still owed: ${owed.others.map(unit => `${unit.date} (Group ${unit.group})`).join(', ')}. Use Excuse on them in the Calendar.`);
+          }
+        }
         unpaidStudentIds = null;
         applyFilters();
       }
@@ -5448,9 +5643,27 @@
         if (!confirmed) return;
 
         const today = laToday();
+        let others;
+        try {
+          others = await getOlderUnpaidOutsideMainGroup(student);
+        } catch (error) {
+          console.error('❌ Could not check older unpaid classes:', error);
+          await customAlert('Not Restarted', `${student.name}'s older unpaid classes could not be checked, so nothing was changed. Check your connection and try again.`);
+          return;
+        }
         student.balance = 0;
         student.start_date = today;
         if (!(await saveStudent(student))) return;
+
+        // The new start date covers the main group only
+        try {
+          await excuseClasses(student, others, 'Cleared when the student was restarted');
+        } catch (error) {
+          console.error('❌ Could not clear older unpaid classes:', error);
+          renderStudentCards();
+          await customAlert('Restart Not Finished', `${student.name} now starts from ${today} with a $0 balance, but older classes outside the main group could not be cleared. Press Restart again.`);
+          return;
+        }
 
         // Preserve records but remove legacy debt rows from affecting fresh-start debt calculations.
         const { error: clearLegacyUnpaidError } = await supabaseClient
@@ -8343,11 +8556,9 @@
       }
 
       async function selectGroup(letter, btn) {
-        console.log('🔄 selectGroup called:', { letter, currentStudent: currentStudent?.name });
-        
+        const student = currentStudent; // another profile may be open by the time the checks below finish
         try {
           const normalizedLetter = canonicalizeGroupCode(letter);
-          console.log('✅ Normalized letter:', normalizedLetter);
 
           if (!activeGroupCodes.includes(normalizedLetter)) {
             await customAlert('Inactive Group', `Group ${normalizedLetter} is not active in Group Manager.`);
@@ -8355,38 +8566,25 @@
           }
 
           // A student's main and second group must differ and must never overlap in time
-          const secondaryCode = canonicalizeGroupCode(currentStudent?.secondaryGroupCode || '');
-          if (currentStudent && secondaryCode) {
+          const secondaryCode = canonicalizeGroupCode(student?.secondaryGroupCode || '');
+          if (student && secondaryCode) {
             if (normalizedLetter === secondaryCode) {
-              await customAlert('Already Second Group', `Group ${normalizedLetter} is already ${currentStudent.name}'s second group. Remove it as the second group first.`);
+              await customAlert('Already Second Group', `Group ${normalizedLetter} is already ${student.name}'s second group. Remove it as the second group first.`);
               return;
             }
             const conflict = await findGroupScheduleConflict(normalizedLetter, secondaryCode);
             if (conflict) {
-              await customAlert('Schedules Overlap', `${currentStudent.name} cannot be in both groups: ${conflict}.`, 'error');
+              await customAlert('Schedules Overlap', `${student.name} cannot be in both groups: ${conflict}.`, 'error');
               return;
             }
           }
           
-          // Remove active from all group buttons
-          document.querySelectorAll('#groupButtons .group-btn').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
-
-          if (currentStudent) {
-            currentStudent.groupCode = normalizedLetter;
-            currentStudent.group = formatGroupDisplay(normalizedLetter);
-            document.getElementById('modalGroup').textContent = formatStudentGroupsDisplay(currentStudent);
-            console.log(`✅ Group changed to: ${currentStudent.group}`);
-            
-            const result = await saveStudent(currentStudent);
-            console.log('✅ Save result:', result);
-            
-            renderSecondaryGroupButtons();
-            await renderStudentCards();
-            console.log('✅ Cards rendered');
-          } else {
-            console.error('❌ No currentStudent set!');
-          }
+          if (!student) return;
+          student.groupCode = normalizedLetter;
+          student.group = formatGroupDisplay(normalizedLetter);
+          refreshProfile(student);
+          await saveStudent(student);
+          await renderStudentCards();
         } catch (error) {
           console.error('❌ Error in selectGroup:', error);
           await customAlert('Group Not Changed', error.message);

@@ -2747,6 +2747,43 @@
         return (value || '').trim().toLowerCase();
       }
 
+      let twoGroupStudents = []; // students who attend two groups
+
+      const startMinutes = text => {
+        const m = String(text || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([AP])\.?M\.?$/i);
+        return m ? (Number(m[1]) % 12 + (m[3].toUpperCase() === 'P' ? 12 : 0)) * 60 + Number(m[2] || 0) : null;
+      };
+      const weeklySessions = schedule => String(schedule || '').split(',').map(part => part.trim().match(/^([A-Za-z]+)\s+(.+)$/)).filter(Boolean)
+        .map(m => ({ day: SCHEDULE_DAYS.find(d => d.slice(0, 3).toLowerCase() === m[1].slice(0, 3).toLowerCase()), time: m[2] })).filter(session => session.day);
+
+      // Students whose two groups would meet at the same time, with this schedule for `group`. Same 2-hour rule as Student Manager.
+      function findDoubleBookings(group, schedule, oneTime) {
+        const today = toDateKey(getNowLA());
+        const sessionsOf = (weekly, extra) => [
+          ...weeklySessions(weekly),
+          ...(extra || []).filter(ot => ot && ot.date >= today).map(ot => ({ day: weekdayOf(ot.date), time: ot.time, date: ot.date }))
+        ];
+        const clash = (a, b) => {
+          if (a.date && b.date ? a.date !== b.date : a.day !== b.day) return false;
+          const [startA, startB] = [startMinutes(a.time), startMinutes(b.time)];
+          return startA === null || startB === null || Math.abs(startA - startB) < 120;
+        };
+        const code = name => String(name || '').replace(/^group\s+/i, '').trim().toUpperCase();
+        const mine = sessionsOf(schedule, oneTime);
+        return twoGroupStudents.flatMap(student => {
+          const codes = [student.group_name, student.secondary_group_name].map(code);
+          if (!codes.includes(code(group.name))) return [];
+          const other = groups.find(g => g.active && codes.includes(code(g.name)) && code(g.name) !== code(group.name));
+          if (!other) return [];
+          const theirs = sessionsOf(other.schedule, other.one_time_schedules);
+          const pair = mine.flatMap(a => theirs.filter(b => clash(a, b)).map(b => [a, b]))[0];
+          return pair ? [`${student.name}: ${pair[0].day} ${pair[0].time} overlaps Group ${other.name} (${pair[1].day} ${pair[1].time})`] : [];
+        });
+      }
+
+      const doubleBookingWarning = bookings => bookings.length ? `
+        <div class="form-error" role="alert"><strong>Two classes at the same time</strong><br>${bookings.map(esc).join('<br>')}</div>` : '';
+
       // Load students from Supabase and hydrate each group with student details
       async function loadStudentsForGroupCount() {
         if (!supabaseClient) return;
@@ -2791,6 +2828,7 @@
           };
 
           if (data) {
+            twoGroupStudents = data.filter(s => s.group_name && s.secondary_group_name && String(s.status || 'active').trim().toLowerCase() !== 'graduated');
             // A student with a second group belongs to both
             data.flatMap(student => [student.group_name, student.secondary_group_name]
               .map(name => ({ student, rawGroupName: (name || '').trim() }))
@@ -3064,7 +3102,7 @@
             ${group.description ? `<div class="group-description">${esc(group.description)}</div>` : ''}
 
             <div class="group-schedule">
-              ${formatSchedule(group.schedule, group.one_time_schedules)}
+              ${formatSchedule(shownSchedule(group), group.one_time_schedules)}
             </div>
 
             <div class="group-actions">
@@ -3135,19 +3173,68 @@
       }
 
       // Toggle Group Active Status
-      async function toggleGroupActive(id, active) {
+      // A switched-off group has no classes from now on, so its schedule is put away with the date it ended. Otherwise
+      // every later class day would be charged to its students. Switching it on again brings the schedule back.
+      function switchOffFields(group) {
+        const now = getNowLA();
+        const today = toDateKey(now);
+        const todaysTimes = [
+          ...weeklySessions(scheduleOnDate(group, today)).filter(session => session.day === weekdayOf(today)).map(session => session.time),
+          ...(group.one_time_schedules || []).filter(ot => ot && ot.date === today).map(ot => ot.time)
+        ];
+        // Today's class still counts once it has started
+        const started = todaysTimes.some(time => (startMinutes(time) ?? 0) <= now.getHours() * 60 + now.getMinutes());
+        const end = started ? addDaysTo(today, 1) : today;
+        const history = historyWithChange(group, end);
+        history[history.length - 1].closed = group.schedule || '';
+        return {
+          active: false,
+          schedule: '',
+          schedule_history: history,
+          one_time_schedules: (group.one_time_schedules || []).filter(ot => !ot || ot.date < end)
+        };
+      }
+
+      const closedEntry = group => (group.schedule_history || []).filter(h => typeof h.closed === 'string').sort((a, b) => (a.until < b.until ? 1 : -1))[0];
+      // What a switched-off group used to have, for the card
+      const shownSchedule = group => group.schedule || (group.active ? '' : closedEntry(group)?.closed || '');
+
+      function switchOnFields(group) {
+        const closed = closedEntry(group);
+        if (!closed || group.schedule) return { active: true };
+        return { active: true, schedule: closed.closed, schedule_history: historyWithChange(group, toDateKey(getNowLA())) };
+      }
+
+      async function toggleGroupActive(id, active, confirmed = false) {
         const group = groups.find(g => g.id === id);
         if (!group) return;
+        const fields = active ? switchOnFields(group) : switchOffFields(group);
 
-        // Optimistically update local state
-        group.active = active;
+        if (!confirmed) {
+          const students = getActiveStudents(group).length;
+          const dropped = active ? [] : (group.one_time_schedules || []).filter(ot => !fields.one_time_schedules.includes(ot));
+          const bookings = active ? findDoubleBookings(group, fields.schedule ?? group.schedule, group.one_time_schedules) : [];
+          if (active ? bookings.length : students || dropped.length) {
+            const answer = await askDialog({
+              title: `Switch Group ${esc(group.name)} ${active ? 'On' : 'Off'}?`,
+              body: active ? doubleBookingWarning(bookings)
+                : `<p>${students ? `This group has <strong>${students} active student${students === 1 ? '' : 's'}</strong>. ` : ''}It has no more classes from now on, so nothing new is charged. What students already owe stays.</p>
+                   ${dropped.length ? `<p>These one-time classes are removed: ${dropped.map(ot => esc(`${longDate(ot.date)}, ${ot.time}`)).join('; ')}.</p>` : ''}
+                   <p>Switching it on again brings back its weekly schedule.</p>`,
+              buttons: [{ text: 'Cancel' }, { text: active ? 'Switch On Anyway' : 'Switch Off', style: 'btn-modal-save', value: 'yes' }]
+            });
+            if (!answer) return renderGroups();
+          }
+        }
+
+        const before = Object.fromEntries(Object.keys(fields).map(key => [key, group[key]]));
+        Object.assign(group, fields);
         renderGroups();
 
-        // Targeted update — only touch the active column
         try {
           const { data, error } = await supabaseClient
             .from('groups')
-            .update({ active: active, updated_at: new Date().toISOString() })
+            .update({ ...fields, updated_at: new Date().toISOString() })
             .eq('id', id)
             .select('id, active');
 
@@ -3155,7 +3242,7 @@
           if (!data || data.length === 0) throw new Error('No group was changed (no permission?)');
         } catch (e) {
           console.error('❌ Could not switch the group:', e);
-          group.active = !active;
+          Object.assign(group, before);
           renderGroups();
           showToast(`Group ${group.name} could not be switched ${active ? 'on' : 'off'}. Nothing was changed.`, { error: true });
         }
@@ -3167,7 +3254,7 @@
         const statusFilter = document.getElementById('statusFilter').value;
 
         return sortedGroups().filter(group => {
-          const matchesSearch = [group.name, group.schedule, group.description]
+          const matchesSearch = [group.name, shownSchedule(group), group.description]
             .some(text => (text || '').toLowerCase().includes(searchTerm));
 
           const matchesStatus =
@@ -3647,6 +3734,7 @@
       // Shows what will change and who will be told, before anything is saved.
       // Resolves to { start, emails, recipients }, or null to go back to the form.
       async function confirmScheduleChange(group, schedule, addedClasses) {
+        const doubleBookings = findDoubleBookings(group, schedule, [...(group.one_time_schedules || []), ...addedClasses]);
         const scheduleChanged = (group.schedule || '') !== schedule;
         const daysChanged = weekdaysOf(group.schedule) !== weekdaysOf(schedule);
         let recipients = [];
@@ -3678,6 +3766,7 @@
                 <div><dt>New schedule</dt><dd>${esc(schedule) || 'No weekly classes'}</dd></div>` : ''}
               ${addedClasses.map(ot => `<div><dt>One-time class</dt><dd>${longDate(ot.date)}, ${esc(ot.time)}</dd></div>`).join('')}
             </dl>
+            ${doubleBookingWarning(doubleBookings)}
             ${daysChanged ? `
               <div class="ask-start">
                 <label class="form-label" for="askStart">New days start on</label>
@@ -3730,6 +3819,10 @@
         const { regular, oneTime, problem } = parseScheduleSlots();
         if (problem) return showFormError(problem);
         const schedule = regular.map(slot => `${slot.day} ${slot.time}`).join(', ');
+
+        if (currentGroup && !currentGroup.active && (oneTime.length > 0 || (schedule && schedule !== (currentGroup.schedule || '')))) {
+          return showFormError(`Group ${currentGroup.name} is switched off, so it cannot have classes. Switch it on first, then change its schedule.`);
+        }
 
         let updated;
         let plan = null;
@@ -3811,7 +3904,7 @@
           ]
         });
         if (!answer) return;
-        if (answer.choice === 'off') return toggleGroupActive(id, false);
+        if (answer.choice === 'off') return toggleGroupActive(id, false, true);
 
         if (!(await deleteGroupFromDB(id))) {
           showToast(`Group ${group.name} could not be deleted. Nothing was changed.`, { error: true });
@@ -3831,36 +3924,46 @@
           title: `${pause ? 'Pause' : 'Resume'} ${esc(student.name)}?`,
           body: pause
             ? '<p>From today, no classes or debts are added for this student, in any of their groups. What they already owe stays.</p>'
-            : '<p>The student becomes active from today. Classes before today are not charged, including anything unpaid from before the pause.</p>',
-          buttons: [{ text: 'Cancel' }, { text: pause ? 'Pause Student' : 'Resume Student', style: 'btn-modal-save', value: 'yes' }]
+            : '<p>Student Manager opens in a new tab. It shows what the student still owes from before, in all of their groups, and you choose whether to keep it.</p>',
+          buttons: [{ text: 'Cancel' }, { text: pause ? 'Pause Student' : 'Open Student Manager', style: 'btn-modal-save', value: 'yes' }]
         });
         if (!answer) return;
+        if (!pause) {
+          window.open(`Student-Manager.html#resume-${studentId}`, '_blank');
+          // Show the new status when the admin comes back to this tab
+          window.addEventListener('focus', async () => {
+            await loadStudentsForGroupCount();
+            renderGroups();
+            if (document.getElementById('studentsModal').style.display === 'flex') openStudentsModal(groupId);
+          }, { once: true });
+          return;
+        }
 
         const today = toDateKey(getNowLA());
         const before = { status: student.status };
         try {
           const { data, error } = await supabaseClient.from('students')
-            .update(pause ? { status: 'paused' } : { status: 'active', start_date: today })
+            .update({ status: 'paused' })
             .eq('id', studentId).select('id');
           if (error) throw error;
           if (!data || data.length === 0) throw new Error('No student was changed (no permission?)');
           // The calendar and portal use this history to know from which day the student counts
           const { error: historyError } = await supabaseClient.from('student_visibility_history')
-            .insert({ student_id: studentId, visible: !pause, effective_date: today });
+            .insert({ student_id: studentId, visible: false, effective_date: today });
           if (historyError) {
-            if (pause) await supabaseClient.from('students').update(before).eq('id', studentId);
+            await supabaseClient.from('students').update(before).eq('id', studentId);
             throw historyError;
           }
         } catch (e) {
           console.error('❌ Could not change the student:', e);
-          showToast(`${student.name} could not be ${pause ? 'paused' : 'resumed'}. Please try again in Student Manager.`, { error: true });
+          showToast(`${student.name} could not be paused. Please try again in Student Manager.`, { error: true });
           return;
         }
 
-        groups.forEach(g => g.students.filter(s => s.id === studentId).forEach(s => { s.status = pause ? 'paused' : 'active'; }));
+        groups.forEach(g => g.students.filter(s => s.id === studentId).forEach(s => { s.status = 'paused'; }));
         openStudentsModal(groupId);
         renderGroups();
-        showToast(`${student.name} is now ${pause ? 'paused' : 'active'}.`);
+        showToast(`${student.name} is now paused.`);
       }
 
       // Open Students Modal

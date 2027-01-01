@@ -680,6 +680,18 @@
         const secondPaid = new Set();
         const notCharged = new Set((absences.get(id) || []).map(a => fcNormDate(a.class_date)));
         const added = new Set();
+        const secondAdded = new Set();
+        // Classes of other groups the student was added to, as "day|group"; same rule as the Calendar and the portal
+        const home = fcNormGroupCode(student.group_name);
+        const isAddedRow = row => /^manual[_ -]enrollment$/.test(String(row.payment_method || '').toLowerCase());
+        const guestClasses = new Set((records.get(id) || [])
+          .filter(row => isAddedRow(row) && ![home, second, ''].includes(fcNormGroupCode(row.notes)))
+          .map(row => `${fcNormDate(row.date)}|${fcNormGroupCode(row.notes)}`));
+        const guestPaid = new Set();
+        const markPaid = (day, classGroup) => {
+          const key = `${day}|${fcNormGroupCode(classGroup)}`;
+          (guestClasses.has(key) ? guestPaid.add(key) : paid.add(day));
+        };
 
         (records.get(id) || []).forEach(row => {
           const day = fcNormDate(row.date);
@@ -687,11 +699,17 @@
           const method = String(row.payment_method || '').toLowerCase();
           const isPaid = status === 'paid' || status === 'excused';
           if (forSecond(row) && isPaid && method !== 'ignored') { secondPaid.add(day); return; }
+          if (isAddedRow(row) && guestClasses.has(`${day}|${fcNormGroupCode(row.notes)}`)) return;
+          if (isAddedRow(row) && second && fcNormGroupCode(row.notes) === second) { secondAdded.add(day); return; }
           if (/^manual[_ -]enrollment$/.test(method) || (status === 'unpaid' && Number(row.amount || 0) === 0 && (!method || method === 'manual'))) added.add(day);
           if (status === 'ignored' || method === 'ignored') notCharged.add(day);
-          else if (isPaid) paid.add(day);
+          else if (isPaid) markPaid(day, row.class_group);
         });
-        (credits.get(id) || []).forEach(row => (forSecond(row) ? secondPaid : paid).add(fcNormDate(row.applied_class_date || row.class_date)));
+        (credits.get(id) || []).forEach(row => {
+          const day = fcNormDate(row.applied_class_date || row.class_date);
+          if (forSecond(row)) secondPaid.add(day);
+          else markPaid(day, row.class_group);
+        });
 
         const history = (visibility.get(id) || []).map(v => ({ day: fcNormDate(v.effective_date), visible: v.visible === true })).sort((a, b) => a.day.localeCompare(b.day));
         const activeOn = day => {
@@ -709,10 +727,16 @@
             ? secondPaid.has(day) || (paid.has(day) && !(primary && fcMeetsOn(primary.group, day)))
             : paid.has(day);
           allDays.forEach(day => {
-            const addedByAdmin = !isSecond && added.has(day);
+            const addedByAdmin = (isSecond ? secondAdded : added).has(day) && !cancelled.has(`${code}|${day}`);
             const expected = day >= start && activeOn(day) && fcMeetsOn(group, day) && !cancelled.has(`${code}|${day}`);
             if ((expected || addedByAdmin) && !isCovered(day) && !notCharged.has(day)) dates.push(day);
           });
+        });
+        const homeGroup = groups.find(entry => entry.code === home)?.group;
+        guestClasses.forEach(key => {
+          const [day, code] = key.split('|');
+          if (day < FLOOR || day > today || cancelled.has(`${code}|${day}`) || notCharged.has(day)) return;
+          if (!guestPaid.has(key) && !(paid.has(day) && !(homeGroup && fcMeetsOn(homeGroup, day)))) dates.push(day);
         });
         dates.sort();
 

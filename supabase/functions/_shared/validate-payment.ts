@@ -176,7 +176,7 @@ export async function loadStudentDataset(sb: any, studentId: string | number): P
   const students = await one(sb.from('students').select('*').eq('id', id));
   if (!students.length) return { students: [], groups: [], visibility: [], payments: [], paymentRecords: [], manualEnrollments: [], absences: [], skipped: [], credits: [], loadedAt: Date.now() };
   const [groups, visibility, payments, paymentRecords, manualEnrollments, absences, skipped, credits] = await Promise.all([
-    one(sb.from('groups').select('*').eq('active', true)),
+    one(sb.from('groups').select('*')),
     one(sb.from('student_visibility_history').select('id, student_id, visible, effective_date').eq('student_id', id).order('effective_date').order('id')),
     all(() => sb.from('payments').select('*').order('id', { ascending: false })),
     all(() => sb.from('payment_records').select('*').eq('student_id', id).in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),

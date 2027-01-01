@@ -193,6 +193,7 @@ export function scheduleOnDate(group: any, dateStr: string): string {
   return String((past ? past.schedule : group?.schedule) || '');
 }
 
+/** The group's weekly classes. A switched-off group keeps the past ones, so what was owed stays owed. */
 export function isScheduledClassDate(dateStr: string, group: any): boolean {
   const sessions = parseScheduleString(scheduleOnDate(group, dateStr));
   if (!sessions.length) return false;
@@ -323,6 +324,7 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
   // Orphan payments (recorded on a non-class day) count for the nearest class date within ±7 days.
   const scheduled = new Set<string>();
   for (const g of ds.groups) {
+    if (g.active === false) continue;
     for (let i = 0; i <= 120; i++) {
       const d = addDays(todayISO, -i);
       if (isScheduledClassDate(d, g)) scheduled.add(d);
@@ -545,7 +547,7 @@ export async function loadCalendarDataset(sb: any): Promise<Dataset> {
   const [students, visibility, groups, payments, paymentRecords, manualEnrollments, absences, skipped, credits] = await Promise.all([
     fetchAllRows(() => sb.from('students').select('*').order('id')),
     fetchAllRows(() => sb.from('student_visibility_history').select('id, student_id, visible, effective_date').order('effective_date').order('id')),
-    one(sb.from('groups').select('*').eq('active', true).order('group_name')),
+    one(sb.from('groups').select('*').order('group_name')),
     fetchAllRows(() => sb.from('payments').select('*').order('id', { ascending: false })),
     fetchAllRows(() => sb.from('payment_records').select('*').in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
     one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('payment_method', 'manual_enrollment')),
