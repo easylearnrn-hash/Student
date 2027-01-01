@@ -1062,6 +1062,19 @@
         transform: translateY(-1px);
       }
 
+      .action-btn.ignore {
+        background: rgba(156, 163, 175, 0.08);
+        border-color: rgba(156, 163, 175, 0.25);
+        color: #b6bcc6;
+      }
+      .action-btn.ignore:hover {
+        background: rgba(156, 163, 175, 0.16) !important;
+        border-color: rgba(156, 163, 175, 0.5) !important;
+        color: #d1d5db !important;
+        box-shadow: 0 6px 20px rgba(156, 163, 175, 0.18) !important;
+        transform: translateY(-1px);
+      }
+
       .action-btn.absent {
         background: rgba(224, 85, 85, 0.08);
         border-color: rgba(224, 85, 85, 0.25);
@@ -1131,6 +1144,20 @@
         text-align: center;
         position: relative;
         overflow: hidden;
+      }
+      @media (max-width: 768px) {
+        .stats-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .stats-bar .stat-value { font-size: 19px; white-space: nowrap; }
+      }
+      .data-problems {
+        margin-bottom: 16px;
+        padding: 12px 16px;
+        border: 1px solid rgba(224, 85, 85, 0.5);
+        border-radius: 12px;
+        background: rgba(224, 85, 85, 0.12);
+        color: var(--text-strong);
+        font-size: 14px;
+        line-height: 1.5;
       }
       .stat-card::before {
         content: '';
@@ -1694,7 +1721,8 @@
                 class="info-value balance-input"
                 id="studentBalance"
                 value="0"
-                onfocus="this.select()"
+                onfocus="this.select(); this.dataset.fresh = '1'"
+                onclick="if (this.dataset.fresh) { this.dataset.fresh = ''; setTimeout(() => this.select()); }"
                 onblur="saveBalance()"
                 onkeydown="if(event.key==='Enter') this.blur()"
               />
@@ -1940,11 +1968,16 @@
       function getLAWeekday(dateStr) {
         const normalized = normalizeDateString(dateStr);
         if (!normalized) return '';
-        const date = new Date(`${normalized}T12:00:00Z`);
-        return new Intl.DateTimeFormat('en-US', {
-          timeZone: LA_TIMEZONE,
-          weekday: 'long'
-        }).format(date);
+        return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(`${normalized}T12:00:00Z`).getUTCDay()] || '';
+      }
+
+      function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+
+      // Text argument for an inline onclick="..." handler; safe for names such as O'Neil
+      function jsArg(value) {
+        return escapeHtml(JSON.stringify(String(value ?? '')));
       }
 
       // Global data stores
@@ -2126,7 +2159,7 @@
         skippedClassesByDateGroup.clear();
         skippedClassesData.forEach(s => {
           const date = (s.class_date || '').split('T')[0];
-          const key = `${date}-${s.group_name}`;
+          const key = `${date}-${String(s.group_name || '').replace(/^group\s+/i, '')}`; // older rows say "Group A"
           skippedClassesByDateGroup.set(key, true);
         });
         
@@ -2276,7 +2309,7 @@
         const dayMap = { Monday:1, Tuesday:2, Wednesday:3, Thursday:4, Friday:5, Saturday:6, Sunday:0,
                          Mon:1, Tue:2, Wed:3, Thu:4, Fri:5, Sat:6, Sun:0 };
         groupsData.forEach(group => {
-          if (!group.schedule) return;
+          if (!group.schedule || group.active === false) return;
           const activeDayNums = Object.entries(dayMap)
             .filter(([name]) => group.schedule.includes(name))
             .map(([, num]) => num);
@@ -2294,6 +2327,8 @@
 
         paymentIndex.forEach((studentIds, paymentDateStr) => {
           if (scheduledClassDates.has(paymentDateStr)) return;
+          // A payment for a real class day (an upcoming class, a one-time class or a closed group's class) belongs to that day only
+          if (groupsData.some(g => isWeeklyClassDay(paymentDateStr, g) || isOneTimeClassDay(paymentDateStr, g))) return;
           const payMs = new Date(paymentDateStr + 'T00:00:00').getTime();
           let bestDate = null, bestDiff = Infinity;
           scheduledClassDates.forEach(classDateStr => {
@@ -2408,7 +2443,7 @@
         const normalizedDateStr = normalizeDateString(dateStr);
 
         if (isIgnoredCached(normalizedDateStr, studentId)) {
-          const result = { hasPayment: false, isManual: false, isCredit: false };
+          const result = { hasPayment: false, isManual: false, isCredit: false, isExcused: false };
           paymentCache.set(cacheKey, result);
           return result;
         }
@@ -2444,6 +2479,7 @@
         // Check if payment is manual (from payment_records table with payment_method='cash')
         let isManual = false;
         let isCredit = false;
+        let isExcused = false;
         if (hasPayment) {
           const manualPayment = paymentRecordsData.find(pr => 
             String(pr.student_id) === String(studentId) && 
@@ -2461,9 +2497,17 @@
             );
             isCredit = !!creditPayment;
           }
+          if (!isManual && !isCredit) {
+            isExcused = paymentRecordsData.some(pr =>
+              pr.payment_method === 'excused' &&
+              String(pr.student_id) === String(studentId) &&
+              normalizeDateString(pr.date) === normalizedDateStr &&
+              (isCrossGroup ? pr.class_group === groupContext : !pr.class_group)
+            );
+          }
         }
         
-        const result = { hasPayment, isManual, isCredit };
+        const result = { hasPayment, isManual, isCredit, isExcused };
         paymentCache.set(cacheKey, result);
         return result;
       }
@@ -2484,6 +2528,27 @@
       // 🔄 DATA LOADING FUNCTIONS
       // ============================================================
 
+      const failedLoads = new Set(); // what the last full load could not read
+      let dataProblems = [];
+
+      // Missing payments make paid classes look unpaid, so say so clearly and hold back reminders.
+      function showDataProblems() {
+        document.getElementById('dataProblems')?.remove();
+        if (dataProblems.length === 0) return;
+        const banner = document.createElement('div');
+        banner.id = 'dataProblems';
+        banner.className = 'data-problems';
+        banner.setAttribute('role', 'alert');
+        banner.textContent = `Could not load: ${dataProblems.join(', ')}. Paid and unpaid classes may be wrong. Press the refresh button before you record anything. Payment reminders are paused until everything loads.`;
+        document.querySelector('.stats-bar').before(banner);
+      }
+
+      function remindersPaused() {
+        if (dataProblems.length === 0) return false;
+        showCalToast('Reminders are paused because some records did not load. Refresh the calendar first.', 'error');
+        return true;
+      }
+
       async function loadStudents() {
         try {
           const { data, error } = await supabaseClient
@@ -2497,6 +2562,7 @@
           return studentsData;
         } catch (error) {
           console.error('❌ Error loading students:', error);
+          failedLoads.add('students');
           return [];
         }
       }
@@ -2519,6 +2585,7 @@
           });
         } catch (error) {
           console.error('❌ Error loading visibility history:', error);
+          failedLoads.add('visibility history');
         }
       }
 
@@ -2527,14 +2594,14 @@
           const { data, error } = await supabaseClient
             .from('groups')
             .select('*')
-            .eq('active', true)
             .order('group_name', { ascending: true });
 
           if (error) throw error;
-          groupsData = data || [];
+          groupsData = data || []; // closed groups too: their past classes still count (see isScheduledClassDate)
           return groupsData;
         } catch (error) {
           console.error('❌ Error loading groups:', error);
+          failedLoads.add('groups');
           return [];
         }
       }
@@ -2565,6 +2632,7 @@
           return paymentsData;
         } catch (error) {
           console.error('❌ Error loading payments:', error);
+          failedLoads.add('payments');
           console.error('Supabase client exists:', !!supabaseClient);
           console.error('Error details:', error.message, error.code, error.details);
           return [];
@@ -2586,6 +2654,7 @@
           return paymentRecordsData;
         } catch (error) {
           console.error('❌ Error loading payment records:', error);
+          failedLoads.add('payment records');
           return [];
         }
       }
@@ -2601,22 +2670,25 @@
           return manualEnrollmentsData;
         } catch (error) {
           console.error('❌ Error loading manual enrollments:', error);
+          failedLoads.add('added students');
           return [];
         }
       }
 
       async function loadAbsences() {
         try {
-          const { data, error } = await supabaseClient
+          const { data, error } = await fetchAllRows(() => supabaseClient
             .from('student_absences')
             .select('*')
-            .order('class_date', { ascending: false });
+            .order('class_date', { ascending: false })
+            .order('id', { ascending: false }));
 
           if (error) throw error;
           absencesData = data || [];
           return absencesData;
         } catch (error) {
           console.error('❌ Error loading absences:', error);
+          failedLoads.add('absences');
           return [];
         }
       }
@@ -2633,6 +2705,7 @@
           return skippedClassesData;
         } catch (error) {
           console.error('❌ Error loading skipped classes:', error);
+          failedLoads.add('canceled classes');
           return [];
         }
       }
@@ -2649,6 +2722,7 @@
           return creditPaymentsData;
         } catch (error) {
           console.error('❌ Error loading credit payments:', error);
+          failedLoads.add('credit payments');
           return [];
         }
       }
@@ -2700,6 +2774,7 @@
         grid.innerHTML = '';
         grid.appendChild(loadingEl);
 
+        failedLoads.clear();
         try {
           await Promise.all([
             loadStudents(),
@@ -2724,6 +2799,8 @@
           showCalToast('❌ Failed to load calendar data. Please refresh the page.', 'error');
         } finally {
           grid.innerHTML = originalContent;
+          dataProblems = [...failedLoads];
+          showDataProblems();
         }
       }
 
@@ -2784,13 +2861,31 @@
       // Check if a date matches a group's schedule
       function isScheduledClassDate(dateStr, group) {
         if (!group || !group.schedule) return false;
-        
-        const sessions = parseScheduleString(group.schedule);
-        if (sessions.length === 0) return false;
+        // A closed group keeps its past classes but has none from today on
+        if (group.active === false && dateStr >= getLATodayISO()) return false;
+        return isWeeklyClassDay(dateStr, group);
+      }
 
-        const dayName = getLAWeekday(dateStr);
+      const scheduleDaysCache = new Map(); // schedule text -> Set of weekday names
 
-        return sessions.some(session => session.day === dayName);
+      function isWeeklyClassDay(dateStr, group) {
+        const schedule = group.schedule;
+        if (!schedule) return false;
+        if (!scheduleDaysCache.has(schedule)) {
+          scheduleDaysCache.set(schedule, new Set(parseScheduleString(schedule).map(session => session.day)));
+        }
+        return scheduleDaysCache.get(schedule).has(getLAWeekday(dateStr));
+      }
+
+      function isOneTimeClassDay(dateStr, group) {
+        return Array.isArray(group.one_time_schedules) &&
+          group.one_time_schedules.some(ot => ot && ot.date && String(ot.date).substring(0, 10) === dateStr);
+      }
+
+      // Added on purpose ("Add Student") to a day when that group has no weekly class
+      function isAddedOnFreeDay(student, dateStr, group) {
+        const key = `${student.id}-${dateStr}`;
+        return manualEnrollments.has(key) && (manualEnrollmentGroup.get(key) || student.group_name) === group.group_name;
       }
 
       // A student may be enrolled in a SECOND recurring group (students.secondary_group_name).
@@ -3067,6 +3162,38 @@
         updateStats();
       }
 
+      // Class prices for one day. Ignored classes and Free students owe nothing.
+      function getDayTotals(dateStr) {
+        const totals = { paid: 0, unpaid: 0, future: 0 };
+        const today = getLATodayISO();
+        groupsData.forEach(group => {
+          const scheduled = isScheduledClassDate(dateStr, group);
+          if (scheduled && isClassSkippedCached(dateStr, group.group_name)) return;
+          studentsData.forEach(student => {
+            if (!attendsOnDate(student, dateStr, group, scheduled) || isIgnoredCached(dateStr, student.id)) return;
+            const price = getStudentClassPrice(student);
+            if (hasPaymentCached(student.id, dateStr, student, group.group_name).hasPayment) {
+              totals.paid += price;
+            } else if (isAbsentCached(dateStr, student.id) || isFreeMarkedStudent(student)) {
+              return;
+            } else if (dateStr <= today) {
+              totals.unpaid += price;
+            } else {
+              totals.future += price;
+            }
+          });
+        });
+        return totals;
+      }
+
+      // Is this student expected in this group's class on this date (enrolled, started and not paused)?
+      function attendsOnDate(student, dateStr, group, scheduled) {
+        const listed = scheduled ? studentHasOccurrenceInGroup(student, dateStr, group) : isAddedOnFreeDay(student, dateStr, group);
+        if (!listed || !isStudentActiveOnDate(student, dateStr)) return false;
+        const startStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
+        return !(startStr && dateStr < startStr && !manualEnrollments.has(`${student.id}-${dateStr}`));
+      }
+
       function createDayCell(day, isOtherMonth, isToday = false, year = null, month = null) {
         const cell = document.createElement('div');
         cell.className = 'day-cell';
@@ -3087,34 +3214,7 @@
           const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
           cell.dataset.date = dateStr;
 
-          // Calculate paid/unpaid totals for this day
-          let paidTotal = 0;
-          let unpaidTotal = 0;
-          const today = getLATodayISO();
-
-          groupsData.forEach(group => {
-            if (isScheduledClassDate(dateStr, group) && !isClassSkippedCached(dateStr, group.group_name)) {
-              studentsData.forEach(student => {
-                if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
-                  // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
-                  if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
-                    return; // Skip this student for dates before creation
-                  }
-                  
-                  const paymentInfo = hasPaymentCached(student.id, dateStr, student, group.group_name);
-                  const isAbsent = isAbsentCached(dateStr, student.id);
-                  const pricePerClass = getStudentClassPrice(student);
-                  
-                  if (paymentInfo.hasPayment) {
-                    paidTotal += pricePerClass;
-                  } else if (!isAbsent && dateStr <= today) {
-                    unpaidTotal += pricePerClass;
-                  }
-                }
-              });
-            }
-          });
+          const { paid: paidTotal, unpaid: unpaidTotal } = getDayTotals(dateStr);
 
           // Add payment summary if there are amounts
           if (paidTotal > 0 || unpaidTotal > 0) {
@@ -3174,9 +3274,11 @@
 
         // 🎨 GRAY DOTS - Scheduled classes from Group Manager
         groupsData.forEach(group => {
-          if (isScheduledClassDate(dateStr, group)) {
+          const scheduled = isScheduledClassDate(dateStr, group);
+          const addedStudents = scheduled ? [] : studentsData.filter(s => isAddedOnFreeDay(s, dateStr, group) && isStudentActiveOnDate(s, dateStr));
+          if (scheduled || addedStudents.length > 0) {
             // Check if class is skipped/canceled using cached lookup
-            const isSkipped = isClassSkippedCached(dateStr, group.group_name);
+            const isSkipped = scheduled && isClassSkippedCached(dateStr, group.group_name);
             
             // ⚡ OPTIMIZED: Use precomputed studentsByGroup instead of filtering every time
             const groupStudents = (studentsByGroup.get(group.group_name) || [])
@@ -3192,7 +3294,7 @@
               .filter(s => manualEnrollmentGroup.get(`${s.id}-${dateStr}`) === group.group_name && isStudentActiveOnDate(s, dateStr) && !groupStudents.includes(s) && !formerGroupStudents.includes(s));
 
             // Add a dot for each active student in the scheduled class
-            [...groupStudents, ...formerGroupStudents, ...crossGroupForThisGroup].forEach(student => {
+            (scheduled ? [...groupStudents, ...formerGroupStudents, ...crossGroupForThisGroup] : addedStudents).forEach(student => {
               if (isFreeMarkedStudent(student)) return;
 
               // IMPORTANT: Only show classes after student's creation date
@@ -3249,6 +3351,8 @@
                 dotType = 'unpaid';
                 dotLabel += ' (Unpaid)';
               }
+
+              if (!matchesStatusFilter(dotType)) return;
 
               events.push({
                 type: dotType,
@@ -3346,6 +3450,12 @@
         return num.toLocaleString('en-US');
       }
 
+      // Balances keep their cents: this text is read back when the balance field is saved
+      function formatBalance(amount) {
+        const num = Number(amount) || 0;
+        return num.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(num) ? 0 : 2, maximumFractionDigits: 2 }) + ' $';
+      }
+
       function updateStats() {
         const year = currentDate.getFullYear();
         const month = currentDate.getMonth();
@@ -3359,15 +3469,13 @@
         let absenceCount = 0;
         let canceledCount = 0;
 
-        // Clear payment cache before recalculating
-        clearPaymentCache();
-
         // Count scheduled classes for the month
         for (let day = 1; day <= daysInMonth; day++) {
           const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
           
           groupsData.forEach(group => {
-            if (isScheduledClassDate(dateStr, group)) {
+            // A closed group's class counts only while it still had students
+            if (isScheduledClassDate(dateStr, group) && (group.active !== false || studentsData.some(s => attendsOnDate(s, dateStr, group, true)))) {
               // Count the CLASS itself (not each student)
               const isSkipped = isClassSkippedCached(dateStr, group.group_name);
               
@@ -3380,44 +3488,11 @@
           });
         }
 
-        // Calculate paid/unpaid totals
-        const today = getLATodayISO();
         for (let day = 1; day <= daysInMonth; day++) {
-          const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-          
-          groupsData.forEach(group => {
-            if (isScheduledClassDate(dateStr, group) && !isClassSkippedCached(dateStr, group.group_name)) {
-              studentsData.forEach(student => {
-                if (studentHasOccurrenceInGroup(student, dateStr, group) && isStudentActiveOnDate(student, dateStr)) {
-                  // IMPORTANT: Only count classes after student's creation date
-                  let studentStartStr = getStudentStartStrForGroup(student, group.group_name, dateStr);
-                  if (studentStartStr && dateStr < studentStartStr && !manualEnrollments.has(`${student.id}-${dateStr}`)) {
-                    return; // Skip this student for dates before creation
-                  }
-                  
-                  const paymentInfo = hasPaymentCached(student.id, dateStr, student, group.group_name);
-                  
-                  if (paymentInfo.hasPayment) {
-                    paidTotal += getStudentClassPrice(student);
-                  } else if (dateStr <= today) {
-                    // Only count unpaid for past/today dates - using cached lookup for performance
-                    const isAbsent = isAbsentCached(dateStr, student.id);
-                    
-                    const isFreeStudent = student.notes && student.notes.includes('[ARNOMA_FREE_STUDENT]');
-                    if (!isAbsent && !isFreeStudent) {
-                      unpaidTotal += getStudentClassPrice(student);
-                    }
-                  } else {
-                    // Future date — forecast expected revenue
-                    const isFreeStudent = student.notes && student.notes.includes('[ARNOMA_FREE_STUDENT]');
-                    if (!isFreeStudent) {
-                      futureTotal += getStudentClassPrice(student);
-                    }
-                  }
-                }
-              });
-            }
-          });
+          const totals = getDayTotals(`${monthStr}-${String(day).padStart(2, '0')}`);
+          paidTotal += totals.paid;
+          unpaidTotal += totals.unpaid;
+          futureTotal += totals.future;
         }
 
         // Count absences for current month
@@ -3439,29 +3514,10 @@
       // 🎯 MODAL FUNCTIONS
       // ============================================================
 
-      function openDayModal(dateStr, preserveTab) {
-        const modal = document.getElementById('dayModal');
-        const modalDate = document.getElementById('modalDate');
-        const modalBody = document.getElementById('modalBody');
-
-        // Reset tab to unpaid when navigating to a different date
-        if (!preserveTab || dateStr !== currentModalDate) {
-          currentModalTabId = 'unpaid';
-        }
-
-        // Store current modal date for navigation
-        currentModalDate = dateStr;
-
-        // Format the date for display
-        const dateObj = new Date(dateStr + 'T12:00:00');
-        const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
-        const formattedDate = dateObj.toLocaleDateString('en-US', options);
-        
-        modalDate.textContent = formattedDate;
-
-        // Get all students who have classes on this date
+      // Every student with a class on this date, with its status. Shared by the day window and the student window.
+      function getStudentsOnDate(dateStr) {
         const studentsOnDate = [];
-        
+
         studentsData.forEach(student => {
           // Same date-aware rule as the dots: a student paused later still belongs to earlier days.
           if ((!student.group_name && !studentHasClosedPeriods(student)) || !isStudentActiveOnDate(student, dateStr)) return;
@@ -3547,6 +3603,7 @@
               hasPayment: paymentInfo.hasPayment,
               isManualCashPayment: paymentInfo.isManual,
               isCreditPayment: paymentInfo.isCredit,
+              isExcusedPayment: paymentInfo.isExcused,
               hasAbsence: hasAbsence,
               isSkipped: isSkipped,
               isIgnored: isIgnoredCached(dateStr, student.id)
@@ -3554,22 +3611,40 @@
           });
         });
 
-        // Cache a nav-friendly copy so the student modal's Prev/Next matches
-        // exactly what this day modal shows — the calendar dots (createDots)
-        // apply a stricter active-date filter and can disagree with this list
-        // (e.g. a just-reactivated/cross-group student can appear here but not
-        // get a dot), which previously made openStudentModal fall back to
-        // showing the wrong student.
-        dayModalNavDate = dateStr;
-        dayModalNavList = studentsOnDate.map(student => ({
-          studentId: student.id,
-          studentName: student.name,
-          groupName: student.groupName,
-          classDate: dateStr,
-          price: getStudentClassPrice(student),
-          balance: student.balance || 0,
-          status: student.status
-        }));
+        return studentsOnDate;
+      }
+
+      // Redraw whichever windows are open for this date, so their status and buttons are never out of date.
+      function refreshOpenWindows(dateStr) {
+        if (currentModalDate === dateStr && document.getElementById('dayModal').classList.contains('active')) {
+          openDayModal(dateStr, true);
+        }
+        if (currentStudentData && currentStudentData.classDate === dateStr) {
+          openStudentModal(currentStudentData);
+        }
+      }
+
+      function openDayModal(dateStr, preserveTab) {
+        const modal = document.getElementById('dayModal');
+        const modalDate = document.getElementById('modalDate');
+        const modalBody = document.getElementById('modalBody');
+
+        // Reset tab to unpaid when navigating to a different date
+        if (!preserveTab || dateStr !== currentModalDate) {
+          currentModalTabId = 'unpaid';
+        }
+
+        // Store current modal date for navigation
+        currentModalDate = dateStr;
+
+        // Format the date for display
+        const dateObj = new Date(dateStr + 'T12:00:00');
+        const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+        const formattedDate = dateObj.toLocaleDateString('en-US', options);
+        
+        modalDate.textContent = formattedDate;
+
+        const studentsOnDate = getStudentsOnDate(dateStr);
 
         // Group students by their group_name
         const groupedStudents = {};
@@ -3607,14 +3682,13 @@
           unpaidContent = unpaidStudents.map(student => {
             const studentBalance = parseFloat(student.balance || 0);
             const pricePerClass = getStudentClassPrice(student);
-            const safeName = student.name.replace(/'/g, "\\'");
             
             // Build action buttons for unpaid students
             let actionButtons = `
               <div class="student-actions">
                 <button class="action-icon-btn send"
                         data-tooltip="Send Email"
-                        onclick="event.stopPropagation(); sendManualReminder(${student.id}, '${safeName}', '${dateStr}', ${pricePerClass})">
+                        onclick="event.stopPropagation(); sendManualReminder(${student.id}, ${jsArg(student.name)}, '${dateStr}', ${pricePerClass})">
                   <span class="btn-icon">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M5 12h14M12 5l7 7-7 7"/>
@@ -3623,7 +3697,7 @@
                 </button>
                 <button class="action-icon-btn mark-paid"
                         data-tooltip="Cash Payment"
-                        onclick="event.stopPropagation(); markPaidManually(${student.id}, '${dateStr}', ${pricePerClass}, '${safeName}', '${student.groupName}')">
+                        onclick="event.stopPropagation(); markPaidManually(${student.id}, '${dateStr}', ${pricePerClass}, ${jsArg(student.name)}, '${student.groupName}')">
                   <span class="btn-icon">💵</span>
                 </button>
                 ${studentBalance >= pricePerClass && pricePerClass > 0 ? `
@@ -3647,10 +3721,10 @@
             `;
             
             return `
-              <div style="background: rgba(248,113,113,0.09); border: 1px solid rgba(248,113,113,0.4); border-radius: 12px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all 0.2s ease;" onclick='openStudentModal({studentId: ${student.id}, classDate: "${dateStr}", studentName: "${safeName}", groupName: "${student.groupName}", balance: ${student.balance || 0}, status: "${student.status}"})' onmouseover="this.style.background='rgba(248,113,113,0.15)'; this.style.borderColor='rgba(248,113,113,0.55)'" onmouseout="this.style.background='rgba(248,113,113,0.09)'; this.style.borderColor='rgba(248,113,113,0.4)'">
+              <div style="background: rgba(248,113,113,0.09); border: 1px solid rgba(248,113,113,0.4); border-radius: 12px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all 0.2s ease;" onclick='openStudentModal({studentId: ${student.id}, classDate: "${dateStr}", studentName: ${jsArg(student.name)}, groupName: "${student.groupName}", balance: ${student.balance || 0}, status: "${student.status}"})' onmouseover="this.style.background='rgba(248,113,113,0.15)'; this.style.borderColor='rgba(248,113,113,0.55)'" onmouseout="this.style.background='rgba(248,113,113,0.09)'; this.style.borderColor='rgba(248,113,113,0.4)'">
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                   <div style="flex: 1; min-width: 0;">
-                    <div style="color: white; font-weight: 500; margin-bottom: 4px;">${student.name}</div>
+                    <div style="color: white; font-weight: 500; margin-bottom: 4px;">${escapeHtml(student.name)}</div>
                     <div style="color: rgba(255,255,255,0.5); font-size: 12px;">Group ${student.groupName} • Owes: $${pricePerClass} • Credit: $${student.balance || 0}</div>
                   </div>
                   ${actionButtons}
@@ -3688,7 +3762,7 @@
             let statusBorder = '';
             
             if (student.status === 'paid' || student.status === 'manual' || student.status === 'credit' || student.status === 'excused') {
-              statusBadge = 'PAID';
+              statusBadge = student.isExcusedPayment ? 'EXCUSED' : 'PAID';
               statusColor = '#4ade80';
               statusBg = 'rgba(74,222,128,0.2)';
               statusBorder = 'rgba(74,222,128,0.5)';
@@ -3728,7 +3802,6 @@
             let actionButtons = '';
             const studentBalance = parseFloat(student.balance || 0);
             const pricePerClass = getStudentClassPrice(student);
-            const safeName = student.name.replace(/'/g, "\\'");
             
             if (student.status === 'absent' || student.status === 'absent-paid') {
               // Unmark absent button only
@@ -3757,7 +3830,7 @@
                 <div class="student-actions">
                   <button class="action-icon-btn send"
                           data-tooltip="Send Email"
-                          onclick="event.stopPropagation(); sendManualReminder(${student.id}, '${safeName}', '${dateStr}', ${pricePerClass})">
+                          onclick="event.stopPropagation(); sendManualReminder(${student.id}, ${jsArg(student.name)}, '${dateStr}', ${pricePerClass})">
                     <span class="btn-icon">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M5 12h14M12 5l7 7-7 7"/>
@@ -3766,7 +3839,7 @@
                   </button>
                   <button class="action-icon-btn mark-paid"
                           data-tooltip="Cash Payment"
-                          onclick="event.stopPropagation(); markPaidManually(${student.id}, '${dateStr}', ${pricePerClass}, '${safeName}', '${student.groupName}')">
+                          onclick="event.stopPropagation(); markPaidManually(${student.id}, '${dateStr}', ${pricePerClass}, ${jsArg(student.name)}, '${student.groupName}')">
                     <span class="btn-icon">💵</span>
                   </button>
                   ${studentBalance >= pricePerClass && pricePerClass > 0 ? `
@@ -3799,7 +3872,7 @@
                 <div class="student-actions">
                   <button class="action-icon-btn unmark"
                           data-tooltip="Unpay (remove cash payment)"
-                          onclick="event.stopPropagation(); unpayManually(${student.id}, '${dateStr}', '${safeName}', '${student.groupName}')">
+                          onclick="event.stopPropagation(); unpayManually(${student.id}, '${dateStr}', ${jsArg(student.name)}, '${student.groupName}')">
                     <span class="btn-icon">↩️</span>
                   </button>
                 </div>
@@ -3810,7 +3883,17 @@
                 <div class="student-actions">
                   <button class="action-icon-btn unmark"
                           data-tooltip="Undo credit payment"
-                          onclick="event.stopPropagation(); undoCreditPayment(${student.id}, '${dateStr}', '${safeName}', ${getStudentClassPrice(student)}, '${student.groupName}')">
+                          onclick="event.stopPropagation(); undoCreditPayment(${student.id}, '${dateStr}', ${jsArg(student.name)}, ${getStudentClassPrice(student)}, '${student.groupName}')">
+                    <span class="btn-icon">↩️</span>
+                  </button>
+                </div>
+              `;
+            } else if (student.status === 'paid' && student.isExcusedPayment) {
+              actionButtons = `
+                <div class="student-actions">
+                  <button class="action-icon-btn unmark"
+                          data-tooltip="Undo excuse"
+                          onclick="event.stopPropagation(); unmarkExcused(${student.id}, '${dateStr}', '${student.groupName}')">
                     <span class="btn-icon">↩️</span>
                   </button>
                 </div>
@@ -3826,10 +3909,10 @@
             const rowHoverBorder = isAbsentRow ? 'rgba(251,191,36,0.55)' : isPaidRow ? 'rgba(74,222,128,0.5)' : isUnpaidRow ? 'rgba(248,113,113,0.55)' : 'rgba(102,126,234,0.3)';
             
             return `
-              <div style="background: ${rowBg}; border: 1px solid ${rowBorder}; border-radius: 12px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all 0.2s ease;" onclick='openStudentModal({studentId: ${student.id}, classDate: "${dateStr}", studentName: "${safeName}", groupName: "${student.groupName}", balance: ${student.balance || 0}, status: "${student.status}"})' onmouseover="this.style.background='${rowHoverBg}'; this.style.borderColor='${rowHoverBorder}'" onmouseout="this.style.background='${rowBg}'; this.style.borderColor='${rowBorder}'">
+              <div style="background: ${rowBg}; border: 1px solid ${rowBorder}; border-radius: 12px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all 0.2s ease;" onclick='openStudentModal({studentId: ${student.id}, classDate: "${dateStr}", studentName: ${jsArg(student.name)}, groupName: "${student.groupName}", balance: ${student.balance || 0}, status: "${student.status}"})' onmouseover="this.style.background='${rowHoverBg}'; this.style.borderColor='${rowHoverBorder}'" onmouseout="this.style.background='${rowBg}'; this.style.borderColor='${rowBorder}'">
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                   <div style="flex: 1; min-width: 0;">
-                    <div style="color: white; font-weight: 500; margin-bottom: 4px;">${student.name}</div>
+                    <div style="color: white; font-weight: 500; margin-bottom: 4px;">${escapeHtml(student.name)}</div>
                     <div style="color: rgba(255,255,255,0.5); font-size: 12px;">${student.status === 'unpaid' ? `Owes: $${pricePerClass} • Credit: $${student.balance || 0}` : student.status === 'free' ? `Free student • Credit: $${student.balance || 0}` : `Credit: $${student.balance || 0}`}</div>
                   </div>
                   ${actionButtons}
@@ -4163,10 +4246,12 @@
         tags.forEach(tagName => {
           const tagEl = document.createElement('span');
           tagEl.className = 'class-tag';
-          tagEl.innerHTML = `
-            ${tagName}
-            <span class="remove-tag" onclick="removeTag('${groupName}', '${dateStr}', '${tagName.replace(/'/g, "\\'")}', document.getElementById('tags-${groupName}-${dateStr}'))">×</span>
-          `;
+          tagEl.textContent = tagName;
+          const removeBtn = document.createElement('span');
+          removeBtn.className = 'remove-tag';
+          removeBtn.textContent = '×';
+          removeBtn.addEventListener('click', () => removeTag(groupName, dateStr, tagName, tagsContainer));
+          tagEl.appendChild(removeBtn);
           tagsContainer.appendChild(tagEl);
         });
       }
@@ -4195,6 +4280,13 @@
 
       let activeStatusFilters = new Set();
       let searchQuery = '';
+
+      const STATUS_FILTER_DOTS = { paid: ['paid', 'absent-paid'], unpaid: ['unpaid'], absent: ['absent', 'absent-paid'] };
+
+      function matchesStatusFilter(dotType) {
+        return activeStatusFilters.size === 0 ||
+          [...activeStatusFilters].some(status => STATUS_FILTER_DOTS[status]?.includes(dotType));
+      }
 
       function toggleStatusDropdown(event) {
         event.stopPropagation();
@@ -4355,13 +4447,13 @@
       function attachEventListeners() {
         // Navigation
         document.getElementById('prevMonth').addEventListener('click', () => {
-          currentDate.setMonth(currentDate.getMonth() - 1);
+          currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1); // day 1: every month has one
           clearAllCaches(); // Clear all caches when month changes
           renderCalendar();
         });
 
         document.getElementById('nextMonth').addEventListener('click', () => {
-          currentDate.setMonth(currentDate.getMonth() + 1);
+          currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1);
           clearAllCaches(); // Clear all caches when month changes
           renderCalendar();
         });
@@ -4417,32 +4509,20 @@
       let currentStudentData = null;
       let allStudentsOnDate = [];
       let currentStudentIndex = 0;
-      let dayModalNavDate = null;
-      let dayModalNavList = [];
 
       function openStudentModal(studentData) {
         // Find all students on this date
         const dateStr = studentData.classDate;
 
-        if (dayModalNavDate === dateStr && dayModalNavList.length > 0) {
-          // Reuse the day modal's already-computed list (source of truth for
-          // what's actually displayed) instead of re-deriving from calendar
-          // dots, which use a stricter active-date filter and can disagree.
-          allStudentsOnDate = dayModalNavList;
-        } else {
-          allStudentsOnDate = [];
-
-          // Collect all student data for this date from the dots
-          const dayCell = document.querySelector(`[data-date="${dateStr}"]`);
-          if (dayCell) {
-            const dots = dayCell.querySelectorAll('.indicator-dot');
-            dots.forEach(dot => {
-              if (dot.dataset.studentData) {
-                allStudentsOnDate.push(JSON.parse(dot.dataset.studentData));
-              }
-            });
-          }
-        }
+        allStudentsOnDate = getStudentsOnDate(dateStr).map(student => ({
+          studentId: student.id,
+          studentName: student.name,
+          groupName: student.groupName,
+          classDate: dateStr,
+          price: getStudentClassPrice(student),
+          balance: Number(student.balance) || 0,
+          status: student.status === 'paid' && student.isExcusedPayment ? 'excused' : student.status
+        }));
         
         // Find current student index
         currentStudentIndex = allStudentsOnDate.findIndex(s => 
@@ -4457,6 +4537,7 @@
         }
         
         if (currentStudentIndex === -1) {
+          allStudentsOnDate = [studentData]; // never show somebody else instead
           currentStudentIndex = 0;
         }
         
@@ -4479,8 +4560,7 @@
         // Populate modal
         document.getElementById('studentNameTitle').textContent = currentStudentData.studentName;
         document.getElementById('studentGroupLabel').textContent = `Group: ${currentStudentData.groupName || 'No Group'}`;
-        document.getElementById('studentClassDate').textContent = new Date(currentStudentData.classDate).toLocaleDateString('en-US', { 
-          timeZone: LA_TIMEZONE,
+        document.getElementById('studentClassDate').textContent = new Date(`${currentStudentData.classDate}T12:00:00`).toLocaleDateString('en-US', { 
           year: 'numeric', 
           month: 'long', 
           day: 'numeric' 
@@ -4492,7 +4572,9 @@
           paid: 'Paid',
           manual: 'Paid',
           credit: 'Paid',
-          excused: 'Paid',
+          excused: 'Excused',
+          'absent-paid': 'Absent – Paid',
+          free: 'Free',
           ignored: 'Ignored',
           unpaid: 'Unpaid',
           absent: 'Absent',
@@ -4508,6 +4590,8 @@
           manual:   '#5dd18a',
           credit:   '#5dd18a',
           excused:  '#5dd18a',
+          'absent-paid': '#d946ef',
+          free:     '#34d399',
           ignored:  '#9ca3af',
           unpaid:   '#e05555',
           absent:   '#9e9e9e',
@@ -4518,7 +4602,7 @@
         
         // Set balance input value (just the number, formatted)
         const balanceInput = document.getElementById('studentBalance');
-        balanceInput.value = formatCurrency(currentStudentData.balance) + ' $';
+        balanceInput.value = formatBalance(currentStudentData.balance);
         balanceInput.dataset.originalValue = currentStudentData.balance;
         
         // Update navigation buttons
@@ -4588,7 +4672,7 @@
               <span class="action-btn-icon">${icon.ignore}</span><span>Ignore</span>
             </button>
             <div class="quick-actions-pair">
-              <button class="action-btn cash" onclick="markPaidManually(${studentId},'${classDate}',${price},'${studentName}'${groupArg})">
+              <button class="action-btn cash" onclick="markPaidManually(${studentId},'${classDate}',${price},${jsArg(studentName)}${groupArg})">
                 <span class="action-btn-icon">${icon.cash}</span><span>Cash</span>
               </button>
               <button class="action-btn credit" onclick="${creditAction}">
@@ -4618,6 +4702,47 @@
       // ⚡ STUDENT ACTIONS (Mark Absent, Mark Paid, Apply Credit)
       // ============================================================
 
+      // Adds `delta` to the balance stored in the database, and only if nobody changed it in between.
+      async function changeBalance(student, delta) {
+        const { data: row, error: readError } = await supabaseClient
+          .from('students')
+          .select('balance')
+          .eq('id', student.id)
+          .single();
+        if (readError) throw readError;
+        const current = Number(row.balance) || 0;
+        const newBalance = Math.round((current + delta) * 100) / 100;
+        if (newBalance < 0 && delta < 0) throw new Error(`Not enough credit: the balance is $${current.toFixed(2)}`);
+        let update = supabaseClient.from('students').update({ balance: newBalance }).eq('id', student.id);
+        update = row.balance === null ? update.is('balance', null) : update.eq('balance', row.balance);
+        const { data: saved, error } = await update.select('id');
+        if (error) throw error;
+        if (!saved || saved.length === 0) throw new Error('The balance changed at the same moment. Please try again.');
+        student.balance = newBalance;
+        return newBalance;
+      }
+
+      // Is this class already paid or excused? Asks the database too, so a payment made after the page loaded counts.
+      async function isClassAlreadyPaid(student, dateStr, groupName) {
+        if (hasPaymentCached(student.id, dateStr, student, groupName).hasPayment) return true;
+        const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
+        const { data, error } = await supabaseClient
+          .from('payment_records')
+          .select('id, class_group, payment_method')
+          .eq('student_id', student.id)
+          .eq('date', dateStr)
+          .in('status', ['paid', 'excused']);
+        if (error) throw error;
+        const { data: credits, error: creditError } = await supabaseClient
+          .from('credit_payments')
+          .select('id, class_group')
+          .eq('student_id', student.id)
+          .eq('applied_class_date', dateStr);
+        if (creditError) throw creditError;
+        const isForThisClass = row => isCrossGroup ? row.class_group === groupName : !(row.class_group && isSecondarySlotGroup(student, row.class_group));
+        return (data || []).some(pr => pr.payment_method !== 'manual_enrollment' && isForThisClass(pr)) || (credits || []).some(isForThisClass);
+      }
+
       async function markAbsent(studentId, dateStr) {
         try {
           const student = studentsData.find(s => s.id === studentId);
@@ -4631,7 +4756,7 @@
             'Mark as Absent?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   🚫 This will mark the student as absent for this class.
@@ -4667,9 +4792,7 @@
           renderCalendar();
           
           // Refresh the day modal if it's still open
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
           
           // Success notification
           showCalToast(`✅ ${student.name} marked as absent`, 'success');
@@ -4709,7 +4832,7 @@
             'Remove Absent Status?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(34,197,94,0.1); border: 1px solid rgba(34,197,94,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   ↩️ This will remove the absent status for this student.
@@ -4747,9 +4870,7 @@
           renderCalendar();
           
           // Refresh the day modal if it's still open
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
           
           // Success notification
           showCalToast(`✅ Removed absent status for ${student.name}`, 'success');
@@ -4776,7 +4897,7 @@
             'Excuse Payment?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   ✅ This will excuse the payment for this class.
@@ -4786,19 +4907,16 @@
           );
           if (!confirmed) return;
 
-          let existingQuery = supabaseClient
-            .from('payment_records')
-            .select('id')
-            .eq('student_id', studentId)
-            .eq('date', dateStr)
-            .eq('payment_method', 'excused');
-          existingQuery = isCrossGroup ? existingQuery.eq('class_group', groupName) : existingQuery.is('class_group', null);
-          const { data: existing } = await existingQuery.maybeSingle();
-
-          if (existing) {
+          if (await isClassAlreadyPaid(student, dateStr, groupName)) {
             showCalToast('⚠️ This class is already paid.', 'warning');
             return;
           }
+
+          // Excusing only cancels a debt stored as a negative balance. It never adds credit.
+          const currentBalance = Number(student.balance) || 0;
+          const debtCleared = currentBalance < 0 && dateStr <= getLATodayISO()
+            ? Math.min(getStudentClassPrice(student), -currentBalance)
+            : 0;
 
           const { data: insertedData, error } = await supabaseClient
             .from('payment_records')
@@ -4808,7 +4926,7 @@
               amount: 0,
               status: 'paid',
               payment_method: 'excused',
-              notes: 'Excused payment (Calendar)',
+              notes: `Excused payment (Calendar)${debtCleared > 0 ? ` | debt cleared: ${debtCleared}` : ''}`,
               class_group: isCrossGroup ? groupName : null
             }])
             .select();
@@ -4823,35 +4941,18 @@
             paymentRecordsData.push(insertedData[0]);
           }
 
-          // Update student balance so Debt decreases — only for past/today classes.
-          // Future classes have not been charged yet, so no debt exists to excuse.
-          const price = getStudentClassPrice(student);
-          const excuseDate = new Date(dateStr + 'T00:00:00');
-          const today = new Date(); today.setHours(0,0,0,0);
-          if (price > 0 && excuseDate <= today) {
-            const currentBal = parseFloat(student.balance || 0);
-            let newBalance = currentBal + price;
-            if (currentBal < 0 && newBalance > 0) newBalance = 0;
-            const { error: balErr } = await supabaseClient
-              .from('students')
-              .update({ balance: newBalance })
-              .eq('id', studentId);
-            if (!balErr) {
-              student.balance = newBalance;
-            }
-          }
+          if (debtCleared > 0) await changeBalance(student, debtCleared);
 
           paymentCache.delete(`${studentId}-${dateStr}`);
           rebuildAllIndexes();
 
           renderCalendar();
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
 
-          showCalToast(`✅ ${student.name} marked as paid`, 'success');
+          showCalToast(`✅ Class excused for ${student.name}`, 'success');
         } catch (err) {
           console.error('❌ Error excusing payment:', err);
+          showCalToast('❌ Could not finish excusing this class. Please refresh and check it.', 'error');
         }
       }
 
@@ -4864,7 +4965,7 @@
             'Ignore Class Day?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(156,163,175,0.1); border: 1px solid rgba(156,163,175,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   🚫 This will ignore this class day completely for this student.
@@ -4911,9 +5012,7 @@
           paymentCache.delete(`${studentId}-${dateStr}`);
           rebuildAllIndexes();
           renderCalendar();
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
         } catch (err) {
           console.error('❌ Error ignoring class day:', err);
         }
@@ -4928,7 +5027,7 @@
             'Unignore Class Day?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(156,163,175,0.1); border: 1px solid rgba(156,163,175,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   ↩️ This will restore this day so it can count as unpaid again if no payment or absence exists.
@@ -4954,9 +5053,7 @@
           paymentCache.delete(`${studentId}-${dateStr}`);
           rebuildAllIndexes();
           renderCalendar();
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
         } catch (err) {
           console.error('❌ Error unignoring class day:', err);
         }
@@ -4975,7 +5072,7 @@
             'Unexcuse Payment?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${dateStr}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(34,197,94,0.1); border: 1px solid rgba(34,197,94,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
                   ↩️ This will remove the excused status and restore this class to unpaid/red dot.
@@ -5000,33 +5097,33 @@
             return;
           }
 
-          paymentRecordsData = paymentRecordsData.filter(pr => !(String(pr.student_id) === String(studentId) && String(pr.date).startsWith(dateStr) && pr.payment_method === 'excused' &&
-            (isCrossGroup ? pr.class_group === groupName : !pr.class_group)));
+          const isThisExcuse = pr => String(pr.student_id) === String(studentId) && String(pr.date).startsWith(dateStr) && pr.payment_method === 'excused' &&
+            (isCrossGroup ? pr.class_group === groupName : !pr.class_group);
+          const debtCleared = paymentRecordsData.filter(isThisExcuse)
+            .reduce((sum, pr) => sum + (Number((String(pr.notes || '').match(/debt cleared: ([\d.]+)/) || [])[1]) || 0), 0);
+          paymentRecordsData = paymentRecordsData.filter(pr => !isThisExcuse(pr));
           
-          // Revert student balance so Debt increases again
-          const price = getStudentClassPrice(student);
-          if (price > 0) {
-            const newBalance = parseFloat(student.balance || 0) - price;
+          // Put back the debt this excuse had cleared, if any
+          if (debtCleared > 0) {
+            const newBalance = (Number(student.balance) || 0) - debtCleared;
             const { error: balErr } = await supabaseClient
               .from('students')
               .update({ balance: newBalance })
               .eq('id', studentId);
-            if (!balErr) {
-              student.balance = newBalance;
-            }
+            if (balErr) throw balErr;
+            student.balance = newBalance;
           }
 
           paymentCache.delete(`${studentId}-${dateStr}`);
           rebuildAllIndexes();
 
           renderCalendar();
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
 
-          showCalToast(`✅ Removed paid status for ${student.name}`, 'success');
+          showCalToast(`✅ Excuse removed for ${student.name}`, 'success');
         } catch (err) {
           console.error('❌ Error removing paid status:', err);
+          showCalToast('❌ Could not finish removing the excuse. Please refresh and check it.', 'error');
         }
       }
 
@@ -5476,12 +5573,12 @@
           `;
 
           const listItems = students.map(s => `
-            <div class="spa-item" data-id="${s.id}" data-name="${s.name.replace(/"/g, '&quot;')}" style="
+            <div class="spa-item" data-id="${s.id}" data-name="${escapeHtml(s.name)}" style="
               padding: 10px 14px; cursor: pointer;
               border-bottom: 1px solid rgba(255,255,255,0.05);
               color: rgba(255,255,255,0.85); font-size: 14px; transition: background 0.15s;
             ">
-              ${s.name}${s.group_name ? ` <span style="color:rgba(255,255,255,0.4);font-size:12px;">— Group ${getStudentGroupsLabel(s)}</span>` : ''}
+              ${escapeHtml(s.name)}${s.group_name ? ` <span style="color:rgba(255,255,255,0.4);font-size:12px;">— Group ${getStudentGroupsLabel(s)}</span>` : ''}
             </div>
           `).join('');
 
@@ -5623,7 +5720,7 @@
             'Cash Payment',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: #8ab4ff;">Date:</strong> ${dateStr}</div>
                 <div style="margin-bottom: 16px; font-size: 15px;"><strong style="color: #8ab4ff;">Default Amount:</strong> $${pricePerClass}</div>
                 <div style="margin-top: 16px; padding: 12px; background: rgba(138, 180, 255, 0.1); border: 1px solid rgba(138, 180, 255, 0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
@@ -5640,6 +5737,11 @@
           if (isNaN(paymentAmount) || paymentAmount <= 0) {
             // Error notification
             showCalToast('❌ Invalid amount', 'error');
+            return;
+          }
+
+          if (await isClassAlreadyPaid(student, dateStr, groupName)) {
+            showCalToast(`⚠️ This class is already paid for ${student.name}. Nothing was added.`, 'warning');
             return;
           }
 
@@ -5669,31 +5771,13 @@
             paymentRecordsData.push(insertedData[0]);
           }
           
-          // Immediately update payment index for this student/date
-          const normalizedDate = normalizeDateString(dateStr);
-          if (!paymentIndex.has(normalizedDate)) {
-            paymentIndex.set(normalizedDate, new Set());
-          }
-          if (isCrossGroup) {
-            paymentIndex.get(normalizedDate).add(`${studentId}::${groupName}`);
-          } else {
-            paymentIndex.get(normalizedDate).add(String(studentId));
-          }
-          
-          // Clear payment cache to force recalculation
-          clearPaymentCache();
-          
-          // Reload data in background
-          loadPayments().catch(console.error);
-          loadPaymentRecords().catch(console.error);
+          rebuildAllIndexes();
           
           // Refresh the calendar (visual update)
           renderCalendar();
           
           // Refresh the day modal if it's still open
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
           
           // Success notification
           showCalToast(`✅ Cash payment of $${paymentAmount} recorded for ${student.name}`, 'success');
@@ -5714,7 +5798,7 @@
         try {
           const confirmed = await showConfirmDialog(
             'Remove Cash Payment',
-            `Remove the cash payment for <strong>${studentName}</strong> on <strong>${dateStr}</strong>?<br><br>This will delete the payment record and mark the student as unpaid.`
+            `Remove the cash payment for <strong>${escapeHtml(studentName)}</strong> on <strong>${dateStr}</strong>?<br><br>This will delete the payment record and mark the student as unpaid.`
           );
           if (!confirmed) return;
 
@@ -5746,26 +5830,10 @@
           // Remove from local data
           paymentRecordsData = paymentRecordsData.filter(pr => pr.id !== record.id);
 
-          // Update payment index
-          if (paymentIndex.has(normalizedDate)) {
-            if (record.class_group) {
-              paymentIndex.get(normalizedDate).delete(`${studentId}::${record.class_group}`);
-            } else {
-              paymentIndex.get(normalizedDate).delete(String(studentId));
-            }
-          }
-
-          // Clear payment cache to force recalculation
-          clearPaymentCache();
-
-          // Reload data and refresh UI
-          loadPayments().catch(console.error);
-          loadPaymentRecords().catch(console.error);
+          rebuildAllIndexes();
           renderCalendar();
 
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
+          refreshOpenWindows(dateStr);
 
           showCalToast(`↩️ Cash payment removed for ${studentName}`, 'warning');
         } catch (err) {
@@ -5781,12 +5849,6 @@
           if (!student) return;
           const isCrossGroup = !!(groupName && isCrossGroupClass(student, groupName, dateStr));
 
-          const confirmed = await showConfirmDialog(
-            'Undo Credit Payment',
-            `Remove the credit payment for <strong>${studentName}</strong> on <strong>${dateStr}</strong>?<br><br>$${pricePerClass.toFixed(2)} will be refunded back to their balance.`
-          );
-          if (!confirmed) return;
-
           // Find the credit payment record (scoped to this group when the
           // class is a cross-group one-time occurrence)
           const record = creditPaymentsData.find(cp =>
@@ -5800,45 +5862,36 @@
             return;
           }
 
-          // Delete the credit_payments record
-          const { error: deleteError } = await supabaseClient
+          // Refund what was really taken, which can be less than the class price
+          const refund = record.amount === null || record.amount === undefined ? pricePerClass : Number(record.amount) || 0;
+          const confirmed = await showConfirmDialog(
+            'Undo Credit Payment',
+            `Remove the credit payment for <strong>${escapeHtml(studentName)}</strong> on <strong>${dateStr}</strong>?<br><br>$${refund.toFixed(2)} will be returned to their balance.`
+          );
+          if (!confirmed) return;
+
+          const { data: removed, error: deleteError } = await supabaseClient
             .from('credit_payments')
             .delete()
-            .eq('id', record.id);
-
+            .eq('id', record.id)
+            .select('id');
           if (deleteError) throw deleteError;
+          if (!removed || removed.length === 0) throw new Error('This credit payment was already removed');
 
-          // Restore the balance
-          const newBalance = parseFloat(student.balance || 0) + pricePerClass;
-          const { error: updateError } = await supabaseClient
-            .from('students')
-            .update({ balance: newBalance })
-            .eq('id', studentId);
+          let newBalance;
+          try {
+            newBalance = await changeBalance(student, refund);
+          } catch (balanceError) {
+            await supabaseClient.from('credit_payments').insert([record]); // no refund, so the class stays paid
+            throw balanceError;
+          }
 
-          if (updateError) throw updateError;
-
-          // Update local state
-          student.balance = newBalance;
           creditPaymentsData = creditPaymentsData.filter(cp => cp.id !== record.id);
-
-          // Remove from payment index
-          if (paymentIndex.has(normalizedDate)) {
-            if (record.class_group) {
-              paymentIndex.get(normalizedDate).delete(`${studentId}::${record.class_group}`);
-            } else {
-              paymentIndex.get(normalizedDate).delete(String(studentId));
-            }
-          }
-
-          clearPaymentCache();
-          await loadCreditPayments();
+          rebuildAllIndexes();
           renderCalendar();
+          refreshOpenWindows(dateStr);
 
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
-          }
-
-          showCalToast(`↩️ Credit payment undone for ${studentName}. Balance restored to $${newBalance.toFixed(2)}.`, 'warning');
+          showCalToast(`↩️ Credit payment undone for ${studentName}. Balance is now $${newBalance.toFixed(2)}.`, 'warning');
         } catch (err) {
           console.error('❌ Error undoing credit payment:', err);
           showCalToast('❌ Failed to undo credit payment. Please try again.', 'error');
@@ -5870,7 +5923,7 @@
             'Apply Credit Payment?',
             `
               <div style="text-align: left; line-height: 1.6;">
-                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${student.name}</div>
+                <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${escapeHtml(student.name)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Class Price:</strong> $${pricePerClass}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Current Balance:</strong> $${currentBalance.toFixed(2)}</div>
                 <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">New Balance:</strong> $${newBalance.toFixed(2)}</div>
@@ -5883,22 +5936,13 @@
           
           if (!confirmed) return;
 
-          // Update balance
-          const { error: updateError } = await supabaseClient
-            .from('students')
-            .update({ balance: newBalance })
-            .eq('id', studentId);
-
-          if (updateError) {
-            console.error('❌ Error updating balance:', updateError);
-            
-            // Error notification
-            showCalToast('❌ Failed to update balance. Please try again.', 'error');
+          if (await isClassAlreadyPaid(student, dateStr, groupName)) {
+            showCalToast(`⚠️ This class is already paid for ${student.name}. No credit was used.`, 'warning');
             return;
           }
 
-          // Create credit payment record
-          const { error: creditError } = await supabaseClient
+          // Record the class first (the database allows one per class), then take the credit. Both happen or neither.
+          const { data: inserted, error: creditError } = await supabaseClient
             .from('credit_payments')
             .insert([{
               student_id: studentId,
@@ -5906,32 +5950,31 @@
               amount: pricePerClass,
               applied_class_date: dateStr,
               class_group: isCrossGroup ? groupName : null
-            }]);
-
-          if (creditError) {
+            }])
+            .select();
+          if (creditError || !inserted || !inserted[0]) {
             console.error('❌ Error creating credit payment:', creditError);
-            // Balance already updated, so we continue
+            showCalToast('❌ The credit payment could not be saved. No credit was used.', 'error');
+            return;
           }
 
-          // Update local cache
-          student.balance = newBalance;
-          
-          // Reload data and refresh
-          await loadCreditPayments();
-          
-          // Refresh the calendar (this rebuilds payment index)
-          renderCalendar();
-          
-          // Clear payment cache AFTER index rebuild
-          clearPaymentCache();
-          
-          // Refresh the day modal if it's still open
-          if (currentModalDate === dateStr) {
-            openDayModal(dateStr, true);
+          let savedBalance;
+          try {
+            savedBalance = await changeBalance(student, -pricePerClass);
+          } catch (balanceError) {
+            await supabaseClient.from('credit_payments').delete().eq('id', inserted[0].id);
+            console.error('❌ Error updating balance:', balanceError);
+            showCalToast(`❌ No credit was used. ${balanceError.message}`, 'error');
+            return;
           }
+
+          creditPaymentsData.push(inserted[0]);
+          rebuildAllIndexes();
+          renderCalendar();
+          refreshOpenWindows(dateStr);
           
           // Success notification
-          showCalToast(`✅ Credit payment applied! New balance: $${newBalance.toFixed(2)}`, 'success');
+          showCalToast(`✅ Credit payment applied! New balance: $${savedBalance.toFixed(2)}`, 'success');
         } catch (err) {
           console.error('❌ Error applying credit:', err);
           
@@ -6203,8 +6246,21 @@
 
       async function uncancelClass(groupName, dateStr) {
         try {
+          // Payments that were moved away when this class was canceled and still sit on an upcoming class
+          const movedNote = `Moved from ${dateStr} (class cancelled)`;
+          const isReturnable = (row, date, note) => {
+            if (!String(note || '').includes(movedNote) || normalizeDateString(date) <= getLATodayISO()) return false;
+            const student = studentsData.find(s => String(s.id) === String(row.student_id));
+            if (!student || !studentHasOccurrenceInGroup(student, dateStr, { group_name: groupName })) return false;
+            return isCrossGroupClass(student, groupName, dateStr) ? row.class_group === groupName : !isSecondarySlotGroup(student, row.class_group);
+          };
+          const returnable = [
+            ...paymentRecordsData.filter(pr => isReturnable(pr, pr.date, pr.notes)).map(row => ({ table: 'payment_records', dateField: 'date', noteField: 'notes', row })),
+            ...creditPaymentsData.filter(cp => isReturnable(cp, cp.applied_class_date, cp.note)).map(row => ({ table: 'credit_payments', dateField: 'applied_class_date', noteField: 'note', row }))
+          ];
+
           // Show confirmation dialog
-          const confirmed = await showConfirmDialog(
+          const confirmation = showConfirmDialog(
             'Restore Class?',
             `
               <div style="text-align: left; line-height: 1.6;">
@@ -6214,8 +6270,17 @@
                   ↩️ The class will be restored to the schedule for Group ${groupName}.
                 </div>
               </div>
+              ${returnable.length > 0 ? `<label class="confirm-option">
+                <input type="checkbox" id="restorePayments" checked>
+                <span>
+                  <span class="confirm-option-title">Bring back ${returnable.length} payment${returnable.length !== 1 ? 's' : ''}</span>
+                  <span class="confirm-option-hint">They moved to the next class when this class was canceled.</span>
+                </span>
+              </label>` : ''}
             `
           );
+          const returnCheckbox = document.getElementById('restorePayments');
+          const confirmed = await confirmation;
 
           if (!confirmed) return;
 
@@ -6223,7 +6288,7 @@
           const { error: deleteError } = await supabaseClient
             .from('skipped_classes')
             .delete()
-            .eq('group_name', groupName)
+            .in('group_name', [groupName, `Group ${groupName}`])
             .eq('class_date', dateStr);
 
           if (deleteError) {
@@ -6236,8 +6301,25 @@
           // Close the modal
           closeDayModal();
 
+          let returned = 0;
+          if (returnCheckbox && returnCheckbox.checked) {
+            for (const { table, dateField, noteField, row } of returnable) {
+              const note = String(row[noteField]).split(' | ').filter(part => part !== movedNote).join(' | ') || null;
+              const { data: saved, error } = await supabaseClient.from(table)
+                .update({ [dateField]: dateStr, [noteField]: note })
+                .eq('id', row.id).select('id');
+              if (error || !saved || saved.length === 0) { console.error('❌ Could not bring back a payment:', error); continue; }
+              row[dateField] = dateStr;
+              row[noteField] = note;
+              returned++;
+            }
+            if (returned < returnable.length) showCalToast(`⚠️ ${returnable.length - returned} payment(s) could not be brought back. Please move them manually.`, 'warning');
+            else showCalToast(`💳 ${returned} payment${returned !== 1 ? 's' : ''} brought back to this class`, 'success');
+          }
+
           // Reload skipped classes and refresh calendar
           await loadSkippedClasses();
+          rebuildAllIndexes();
           renderCalendar();
         } catch (error) {
           console.error('❌ Failed to restore class:', error);
@@ -6461,6 +6543,8 @@
             return;
           }
 
+          if (remindersPaused()) return;
+
           const templateChoice = await showEmailTemplatePicker(studentName);
           if (!templateChoice) return;
 
@@ -6469,6 +6553,10 @@
             payload = await buildFailedPaymentPayload(studentId, classDate, pricePerClass);
           } else {
             payload = await buildPaymentReminderPayload(studentId);
+            if (!(payload.amount > 0)) {
+              showCalToast(`${studentName} owes nothing right now, so no reminder is sent.`, 'info');
+              return;
+            }
           }
 
           const previewConfirmed = await showEmailPreviewDialog(payload.subject, payload.html, templateChoice);
@@ -6526,7 +6614,7 @@
           dialog.innerHTML = `
             <h3 style="margin: 0 0 12px 0; font-size: 20px; font-weight: 600; color: #8ab4ff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">Choose Email Template</h3>
             <div style="margin-bottom: 20px; color: rgba(255,255,255,0.85); font-size: 14px; line-height: 1.6;">
-              Select which email to send for <strong>${studentName}</strong>.
+              Select which email to send for <strong>${escapeHtml(studentName)}</strong>.
             </div>
             <div style="display: grid; gap: 12px;">
               <button id="templateReminder" style="
@@ -6721,13 +6809,6 @@
             if (e.target === overlay) cleanup(false);
           });
         });
-      }
-
-      async function sendPaymentReminderEmail(studentId) {
-        const payload = await buildPaymentReminderPayload(studentId);
-        const result = await sendEmailPayload(payload);
-        await logSentEmail(payload, result);
-        return result;
       }
 
       async function getStudentEmailInfo(studentId) {
@@ -7821,13 +7902,15 @@
         if (!currentStudentData) return;
         
         const balanceInput = document.getElementById('studentBalance');
-        const inputValue = balanceInput.value.replace(/[^0-9.-]/g, ''); // Remove $ and commas
-        const newBalance = parseFloat(inputValue);
+        const inputValue = balanceInput.value.replace(/[$,\s]/g, '');
+        const newBalance = /^-?\d+(\.\d{1,2})?$/.test(inputValue) ? Number(inputValue) : NaN;
         const originalBalance = parseFloat(balanceInput.dataset.originalValue);
         
+        if (isNaN(newBalance)) showCalToast('❌ That is not a valid amount. The balance was not changed.', 'error');
+
         // If no change or invalid, revert to original
         if (isNaN(newBalance) || newBalance === originalBalance) {
-          balanceInput.value = formatCurrency(originalBalance) + ' $';
+          balanceInput.value = formatBalance(originalBalance);
           return;
         }
         
@@ -7843,14 +7926,15 @@
           // Update current data
           currentStudentData.balance = newBalance;
           balanceInput.dataset.originalValue = newBalance;
-          balanceInput.value = formatCurrency(newBalance) + ' $';
+          balanceInput.value = formatBalance(newBalance);
           
           // Update the student in the array
           allStudentsOnDate[currentStudentIndex].balance = newBalance;
           
-          // Reload students data to update calendar
-          await loadStudents();
+          const student = studentsData.find(s => s.id === currentStudentData.studentId);
+          if (student) student.balance = newBalance;
           renderCalendar();
+          refreshOpenWindows(currentStudentData.classDate);
         } catch (error) {
           console.error('❌ Error updating balance:', error);
           
@@ -7858,7 +7942,7 @@
           showCalToast('❌ Failed to update balance. Please try again.', 'error');
           
           // Revert to original
-          balanceInput.value = formatCurrency(originalBalance) + ' $';
+          balanceInput.value = formatBalance(originalBalance);
         }
       }
 
@@ -7875,10 +7959,10 @@
       }
 
       async function sendGroupPaymentReminders(groupName) {
-        if (!groupName) return;
+        if (!groupName || remindersPaused()) return;
 
         const today = getLATodayISO();
-        const groupStudents = (studentsByGroup.get(groupName) || []).filter(student => {
+        let groupStudents = (studentsByGroup.get(groupName) || []).filter(student => {
           if (!student) return false;
           // Free students owe nothing: never send them payment reminders
           if (isFreeMarkedStudent(student)) return false;
@@ -7904,7 +7988,7 @@
         }
 
         // Build ALL payloads so admin can scroll through every email before sending
-        const allPayloads = [];
+        let allPayloads = [];
         {
           const buildOverlay = document.createElement('div');
           buildOverlay.style.cssText = `
@@ -7940,6 +8024,15 @@
             if (barEl) barEl.style.width = pct + '%';
           }
           buildOverlay.remove();
+        }
+
+        // Nobody who owes nothing gets a reminder
+        const queue = groupStudents.map((student, i) => ({ student, payload: allPayloads[i] })).filter(q => !q.payload || q.payload.amount > 0);
+        groupStudents = queue.map(q => q.student);
+        allPayloads = queue.map(q => q.payload);
+        if (queue.length === 0) {
+          await showConfirmDialog('Group Payment Reminders', `<div>Nobody in Group ${groupName} owes anything right now.</div>`);
+          return;
         }
 
         // Show prev/next preview modal
@@ -8065,9 +8158,10 @@
 
         let sentCount = 0;
         let failedCount = 0;
-        for (const student of groupStudents) {
+        for (const { student, payload } of queue) {
           try {
-            await sendPaymentReminderEmail(student.id);
+            if (!payload) throw new Error('The email could not be prepared');
+            await logSentEmail(payload, await sendEmailPayload(payload)); // exactly the email that was previewed
             sentCount++;
             progressOverlay.textContent = `Sending… ${sentCount}/${groupStudents.length}`;
           } catch (err) {
@@ -8082,126 +8176,42 @@
 
       async function markAsAbsent() {
         if (!currentStudentData) return;
-        
-        const confirmed = await showConfirmDialog(
-          'Mark as Absent?',
-          `
-            <div style="text-align: left; line-height: 1.6;">
-              <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Student:</strong> ${currentStudentData.studentName}</div>
-              <div style="margin-bottom: 12px; font-size: 15px;"><strong style="color: var(--gold-light);">Date:</strong> ${currentStudentData.classDate}</div>
-              <div style="margin-top: 16px; padding: 12px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 14px; color: rgba(255,255,255,0.85);">
-                🚫 This will mark the student as absent for this class.
-              </div>
-            </div>
-          `
-        );
-        if (!confirmed) return;
-        
-        try {
-          // Check if absence already exists
-          const { data: existing } = await supabaseClient
-            .from('student_absences')
-            .select('id')
-            .eq('student_id', currentStudentData.studentId)
-            .eq('class_date', currentStudentData.classDate)
-            .single();
-          
-          if (existing) {
-            // Warning notification
-            showCalToast('⚠️ This student is already marked absent for this date.', 'warning');
-            return;
-          }
-          
-          // Insert absence record
-          const { error } = await supabaseClient
-            .from('student_absences')
-            .insert({
-              student_id: currentStudentData.studentId,
-              class_date: currentStudentData.classDate,
-              created_at: new Date().toISOString()
-            });
-          
-          if (error) throw error;
-          
-          // Reload data
-          await loadAbsences();
-          renderCalendar();
-          closeStudentModal();
-          
-          // Success notification
-          showCalToast('✅ Student marked as absent!', 'success');
-        } catch (error) {
-          console.error('❌ Error marking absent:', error);
-          
-          // Error notification
-          showCalToast('❌ Failed to mark absence. Please try again.', 'error');
-        }
+        await markAbsent(currentStudentData.studentId, currentStudentData.classDate);
       }
 
       async function addCredit() {
         if (!currentStudentData) return;
-        
-        const creditAmount = prompt(`Add credit for ${currentStudentData.studentName}\n\nEnter credit amount:`, currentStudentData.price);
+        const { studentId, classDate, price } = currentStudentData;
+        const student = studentsData.find(s => s.id === studentId);
+        if (!student) return;
+
+        const creditAmount = await showInputDialog(
+          'Add Credit',
+          `<strong>Student:</strong> ${escapeHtml(student.name)}<br>
+           <strong>Current balance:</strong> $${(Number(student.balance) || 0).toFixed(2)}<br><br>
+           This adds credit to the account. It does not pay for a class: use Apply Credit for that.`,
+          price
+        );
         if (creditAmount === null) return;
-        
-        const amount = parseFloat(creditAmount);
+
+        const amount = Math.round(parseFloat(creditAmount) * 100) / 100;
         if (isNaN(amount) || amount <= 0) {
-          // Error notification
           showCalToast('❌ Invalid amount. Please enter a positive number.', 'error');
           return;
         }
-        
+
         try {
-          // Add credit payment
-          const { error } = await supabaseClient
-            .from('credit_payments')
-            .insert({
-              student_id: currentStudentData.studentId,
-              class_date: currentStudentData.classDate,
-              amount: amount,
-              applied_class_date: null,
-              created_at: new Date().toISOString()
-            });
-          
-          if (error) throw error;
-          
-          // Update student balance
-          const newBalance = currentStudentData.balance + amount;
-          await supabaseClient
-            .from('students')
-            .update({ balance: newBalance })
-            .eq('id', currentStudentData.studentId);
-          
-          // Reload data
-          await loadCreditPayments();
-          await loadStudents();
+          const newBalance = await changeBalance(student, amount);
+          const { error: logError } = await supabaseClient
+            .from('credit_log')
+            .insert([{ student_id: studentId, amount, source: 'manual', notes: 'Added from the Calendar' }]);
+          if (logError) console.warn('⚠️ Credit added, but not written to the credit log:', logError);
+
           renderCalendar();
-          
-          currentStudentData.balance = newBalance;
-          document.getElementById('studentBalance').textContent = formatCurrency(newBalance) + ' $';
-          
-          // Success notification
-          const successOverlay = document.createElement('div');
-          successOverlay.style.cssText = `
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            background: linear-gradient(135deg, #8ab4ff 0%, #a855f7 100%);
-            color: white;
-            padding: 16px 24px;
-            border-radius: 12px;
-            box-shadow: 0 8px 24px rgba(138, 180, 255, 0.4);
-            z-index: 10000000;
-            font-weight: 600;
-            animation: slideInRight 0.3s ease;
-          `;
-          successOverlay.innerHTML = `✅ Credit of ${formatCurrency(amount)} $ added!<br>New balance: ${formatCurrency(newBalance)} $`;
-          document.body.appendChild(successOverlay);
-          setTimeout(() => successOverlay.remove(), 3000);
+          refreshOpenWindows(classDate);
+          showCalToast(`✅ $${amount.toFixed(2)} credit added for ${student.name}. New balance: $${newBalance.toFixed(2)}`, 'success');
         } catch (error) {
           console.error('❌ Error adding credit:', error);
-          
-          // Error notification
           showCalToast('❌ Failed to add credit. Please try again.', 'error');
         }
       }
@@ -8253,50 +8263,29 @@
         subscribePaymentRecords();
       }
 
+      // Needs payment_records to be in the database's "supabase_realtime" publication.
       function subscribePaymentRecords() {
+        let reloadTimer = null;
         supabaseClient
           .channel('payment_records_live')
           .on(
             'postgres_changes',
-            { event: 'INSERT', schema: 'public', table: 'payment_records' },
+            { event: '*', schema: 'public', table: 'payment_records' },
             (payload) => {
-              const pr = payload.new;
-              if (!pr || !['paid', 'excused'].includes(pr.status)) return;
+              // Changes made on this page are already on screen
+              const known = paymentRecordsData.find(row => row.id === (payload.new?.id ?? payload.old?.id));
+              if (payload.eventType === 'INSERT' && known) return;
+              if (payload.eventType === 'DELETE' && !known) return;
 
-              // Avoid duplicates — skip if already in local array
-              if (paymentRecordsData.some(r => r.id === pr.id)) return;
-
-              // Add to local array
-              paymentRecordsData.push(pr);
-
-              // Update payment index immediately (O(1) dot flip, no full reload)
-              if (pr.date) {
-                const normalizedDate = normalizeDateString(pr.date);
-                if (!paymentIndex.has(normalizedDate)) {
-                  paymentIndex.set(normalizedDate, new Set());
-                }
-                if (pr.student_id) {
-                  const prStudent = studentsData.find(s => String(s.id) === String(pr.student_id));
-                  const isSecondaryTagged = !!(pr.class_group && prStudent && isSecondarySlotGroup(prStudent, String(pr.class_group)));
-                  if (!isSecondaryTagged) {
-                    paymentIndex.get(normalizedDate).add(String(pr.student_id));
-                  }
-                  if (pr.class_group) {
-                    paymentIndex.get(normalizedDate).add(`${pr.student_id}::${pr.class_group}`);
-                  }
-                }
-              }
-
-              // Clear per-cell payment cache so next render picks up the new dot
-              clearPaymentCache();
-
-              // Re-render calendar (fast path — indexes already updated)
-              renderCalendar();
-
-              // If day modal is open for that date, refresh it too
-              if (pr.date && currentModalDate === normalizeDateString(pr.date)) {
-                openDayModal(normalizeDateString(pr.date));
-              }
+              // Several rows often arrive together, so read them once
+              clearTimeout(reloadTimer);
+              reloadTimer = setTimeout(async () => {
+                await Promise.all([loadPaymentRecords(), loadManualEnrollments()]);
+                rebuildAllIndexes();
+                renderCalendar();
+                if (currentModalDate) refreshOpenWindows(currentModalDate);
+                if (currentStudentData) refreshOpenWindows(currentStudentData.classDate);
+              }, 1200);
             }
           )
           .subscribe();
