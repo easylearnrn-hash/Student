@@ -666,25 +666,25 @@
         <!-- FORM -->
         <div class="input-group">
           <div class="input-label">First Name *</div>
-          <input type="text" id="waitingFirstName" class="input-box" placeholder="Enter your first name" />
+          <input type="text" id="waitingFirstName" maxlength="80" class="input-box" placeholder="Enter your first name" />
           <div class="field-error" id="errorWaitingFirstName"></div>
         </div>
 
         <div class="input-group">
           <div class="input-label">Last Name *</div>
-          <input type="text" id="waitingLastName" class="input-box" placeholder="Enter your last name" />
+          <input type="text" id="waitingLastName" maxlength="80" class="input-box" placeholder="Enter your last name" />
           <div class="field-error" id="errorWaitingLastName"></div>
         </div>
 
         <div class="input-group">
           <div class="input-label">Email Address *</div>
-          <input type="email" id="waitingEmail" class="input-box" placeholder="your.email@example.com" />
+          <input type="email" id="waitingEmail" maxlength="200" class="input-box" placeholder="your.email@example.com" />
           <div class="field-error" id="errorWaitingEmail"></div>
         </div>
 
         <div class="input-group">
           <div class="input-label">Phone Number *</div>
-          <input type="tel" id="waitingPhone" class="input-box" placeholder="+1 (555) 123-4567" />
+          <input type="tel" id="waitingPhone" maxlength="40" class="input-box" placeholder="+1 (555) 123-4567" />
           <div class="field-error" id="errorWaitingPhone"></div>
         </div>
 
@@ -1629,7 +1629,9 @@
       const waitingSuccessMessage = document.getElementById('waitingSuccessMessage');
 
       // Open waiting list modal
+      let waitingCloseTimer = null;
       registerBtn.onclick = () => {
+        clearTimeout(waitingCloseTimer); // from an earlier registration
         waitingListModal.classList.add('active');
         clearWaitingListForm();
       };
@@ -1686,6 +1688,9 @@
         if (!waitingPhone.value.trim()) {
           showFieldError(errorWaitingPhone, 'Phone number is required');
           isValid = false;
+        } else if (waitingPhone.value.replace(/\D/g, '').length < 7) {
+          showFieldError(errorWaitingPhone, 'Please enter a complete phone number');
+          isValid = false;
         }
         if (!waitingLanguage.value) {
           showFieldError(errorWaitingLanguage, 'Please select a language');
@@ -1711,22 +1716,27 @@
             email: waitingEmail.value.trim().toLowerCase(),
             phone: waitingPhone.value.trim(),
             preferred_language: waitingLanguage.value,
-            created_at: new Date().toISOString(),
           };
 
           const { error } = await supabase.from('student_waiting_list').insert([registrationData]);
 
-          if (error) throw new Error(error.message);
+          if (error?.code === '23505') {
+            waitingSuccessMessage.textContent = 'You are already on the waiting list with this email. We will contact you soon.';
+            waitingSuccessMessage.style.display = 'block';
+            return;
+          }
+          if (error) throw error;
 
           waitingSuccessMessage.textContent = '✅ Registration complete! We will contact you soon.';
           waitingSuccessMessage.style.display = 'block';
 
-          setTimeout(() => {
+          waitingCloseTimer = setTimeout(() => {
             waitingListModal.classList.remove('active');
             clearWaitingListForm();
           }, 3000);
         } catch (error) {
-          waitingErrorMessage.textContent = error.message || 'Registration failed. Please try again.';
+          console.error('Waiting list sign-up failed:', error);
+          waitingErrorMessage.textContent = 'Your registration could not be sent. Please check your connection and try again.';
           waitingErrorMessage.style.display = 'block';
         } finally {
           submitWaitingList.disabled = false;

@@ -1376,19 +1376,10 @@
       
       // Waiting List Actions
       if (category.includes('waiting') || title.includes('waiting list') || description.includes('waiting list')) {
-        const email = payload.email || '';
-        const name = payload.name || notif.student_name || '';
-        
         actions = `
           <div class="quick-actions">
-            <button class="quick-action-btn success" onclick="approveWaitingList(event, '${notif.id}', ${jsArg(email)}, ${jsArg(name)})">
-              ✅ Approve & Add Student
-            </button>
-            <button class="quick-action-btn primary" onclick="emailWaitingList(event, '${notif.id}', ${jsArg(email)})">
-              📧 Send Email
-            </button>
-            <button class="quick-action-btn danger" onclick="removeFromWaitingList(event, '${notif.id}', ${jsArg(email)})">
-              ❌ Remove
+            <button class="quick-action-btn success" onclick="openWaitingList(event, '${notif.id}')">
+              Open Waiting List
             </button>
           </div>
         `;
@@ -1757,84 +1748,13 @@
     // QUICK ACTION HANDLERS
     // ============================================================
     
-    // Approve waiting list signup and add as student
-    async function approveWaitingList(event, notifId, email, name) {
+    // Registrations are approved, marked and deleted in one place: the Waiting List in Student Manager
+    async function openWaitingList(event, notifId) {
       event.stopPropagation();
-      
-      if (!confirm(`Add ${name || email} as a new student?`)) return;
-      
-      try {
-        // Open Student Manager with pre-filled data
-        const params = new URLSearchParams({
-          action: 'add_student',
-          name: name || '',
-          email: email || ''
-        });
-        
-        window.parent.postMessage({
-          type: 'OPEN_STUDENT_MANAGER',
-          params: params.toString()
-        }, '*');
-        
-        // Mark waiting list entry as approved
-        await supabase
-          .from('student_waiting_list')
-          .update({ status: 'approved' })
-          .eq('email', email);
-        
-        // Mark notification as read
-        await supabase
-          .from('notifications')
-          .update({ read: true, is_read: true })
-          .eq('id', notifId);
-        
-        alert('✅ Opening Student Manager to add student');
-        await loadNotifications();
-      } catch (error) {
-        console.error('Error approving waiting list:', error);
-        alert('❌ Failed to approve. Please try again.');
-      }
-    }
-    
-    // Send email to waiting list person
-    function emailWaitingList(event, notifId, email) {
-      event.stopPropagation();
-      
-      if (!email) {
-        alert('No email address found');
-        return;
-      }
-      
-      // Open Email System with pre-filled recipient
-      window.parent.postMessage({
-        type: 'OPEN_EMAIL_SYSTEM',
-        params: `recipient=${encodeURIComponent(email)}`
-      }, '*');
-    }
-    
-    // Remove from waiting list
-    async function removeFromWaitingList(event, notifId, email) {
-      event.stopPropagation();
-      
-      if (!confirm(`Remove ${email} from waiting list?`)) return;
-      
-      try {
-        await supabase
-          .from('student_waiting_list')
-          .update({ status: 'rejected' })
-          .eq('email', email);
-        
-        await supabase
-          .from('notifications')
-          .update({ read: true, is_read: true })
-          .eq('id', notifId);
-        
-        alert('✅ Removed from waiting list');
-        await loadNotifications();
-      } catch (error) {
-        console.error('Error removing from waiting list:', error);
-        alert('❌ Failed to remove. Please try again.');
-      }
+      window.open('Student-Manager.html#waiting-list', '_blank');
+      const { error } = await supabaseClient.from('notifications').update({ read: true, is_read: true }).eq('id', notifId);
+      if (error) console.error('Notification not marked as read:', error);
+      await loadNotifications();
     }
     
     // View payment details

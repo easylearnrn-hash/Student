@@ -115,6 +115,10 @@ async function setStudentPassword(body: any) {
     }
     userId = await findUserIdByEmail(email);
     if (!userId) throw new HttpError(409, 'Could not find the student login');
+    // Taking over this login would change another student's password and open their profile
+    const { data: owner, error: ownerError } = await sb.from('students').select('name').eq('auth_user_id', userId).neq('id', student.id).limit(1);
+    if (ownerError) throw ownerError;
+    if (owner?.length) throw new HttpError(409, `${owner[0].name} already logs in with this email. Save a different email for this student`);
   }
 
   await assertNotAdminAccount(userId);
