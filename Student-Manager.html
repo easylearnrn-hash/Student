@@ -4901,10 +4901,8 @@
         const groupCodes = Array.from(new Set(payingStudents.flatMap(s => [s.groupCode, s.secondaryGroupCode]).filter(Boolean)));
 
         const [prRes, skipRes, grpRes, paymentsRes, creditsRes, absencesRes, visibilityRes] = await Promise.all([
-          fetchAllRows(() => supabaseClient.from('payment_records').select('student_id,date,status,payment_method,amount,class_group').in('student_id', studentIds).order('id')),
-          groupCodes.length
-            ? supabaseClient.from('skipped_classes').select('group_name,class_date').in('group_name', groupCodes).gte('class_date', FLOOR)
-            : Promise.resolve({ data: [], error: null }),
+          fetchAllRows(() => supabaseClient.from('payment_records').select('student_id,date,status,payment_method,amount,class_group,notes').in('student_id', studentIds).order('id')),
+          fetchAllRows(() => supabaseClient.from('skipped_classes').select('group_name,class_date').gte('class_date', FLOOR).order('id')),
           groupCodes.length
             ? supabaseClient.from('groups').select('group_name,schedule,schedule_history,one_time_schedules').in('group_name', groupCodes)
             : Promise.resolve({ data: [], error: null }),
@@ -4964,7 +4962,10 @@
         const secondaryPaidByStudent = new Map(); // dates paid for the second group (payment tagged with that group)
         const secondaryCodeByStudent = new Map();
         const ignoredByStudent = new Map();
-        const manualEnrollByStudent = new Map();
+        const manualEnrollByStudent = new Map();   // dates the student was added to a class of their own group
+        const secondaryAddedByStudent = new Map(); // ... of their second group
+        const guestClassesByStudent = new Map();   // "date|group" of every other group
+        const guestPaidByStudent = new Map();      // "date|group" paid by a payment tagged with that group
         payingStudents.forEach(s => {
           const sid = String(s.id);
           paidByStudent.set(sid, new Set());
@@ -4972,11 +4973,34 @@
           if (s.secondaryGroupCode) secondaryCodeByStudent.set(sid, s.secondaryGroupCode);
           ignoredByStudent.set(sid, new Set());
           manualEnrollByStudent.set(sid, new Set());
+          secondaryAddedByStudent.set(sid, new Set());
+          guestClassesByStudent.set(sid, new Set());
+          guestPaidByStudent.set(sid, new Set());
         });
+
+        // Classes of other groups first: a payment tagged with such a group pays that class, not the one of the own group
+        const homeCodeByStudent = new Map(payingStudents.map(s => [String(s.id), s.groupCode || canonicalizeGroupCode(s.group || '')]));
+        const isManualEnrollRow = pr => ['manual_enrollment', 'manual-enrollment', 'manual enrollment'].includes(String(pr.payment_method || '').toLowerCase());
+        paymentRecords.forEach(pr => {
+          const sid = String(pr.student_id || '');
+          const group = canonicalizeGroupCode(pr.notes || '');
+          if (!paidByStudent.has(sid) || !isManualEnrollRow(pr) || !group || group === homeCodeByStudent.get(sid)) return;
+          const date = normalizeDate(pr.date);
+          if (group === secondaryCodeByStudent.get(sid)) secondaryAddedByStudent.get(sid).add(date);
+          else guestClassesByStudent.get(sid).add(`${date}|${group}`);
+        });
+        const markGuestPaid = (sid, date, classGroup) => {
+          const key = `${date}|${canonicalizeGroupCode(classGroup || '')}`;
+          if (!classGroup || !guestClassesByStudent.get(sid).has(key)) return false;
+          guestPaidByStudent.get(sid).add(key);
+          return true;
+        };
 
         paymentRecords.forEach(pr => {
           const sid = String(pr.student_id || '');
           if (!paidByStudent.has(sid)) return;
+          // Added to another group's class: handled above, it never adds a class of the own group
+          if (isManualEnrollRow(pr) && pr.notes && canonicalizeGroupCode(pr.notes) !== homeCodeByStudent.get(sid)) return;
 
           const status = String(pr.status || '').toLowerCase();
           const method = String(pr.payment_method || '').toLowerCase();
@@ -5007,7 +5031,7 @@
           }
 
           if (status === 'paid' || status === 'excused') {
-            dates.forEach(d => paidByStudent.get(sid).add(d));
+            dates.forEach(d => { if (!markGuestPaid(sid, d, pr.class_group)) paidByStudent.get(sid).add(d); });
           }
         });
 
@@ -5059,7 +5083,7 @@
           const secondaryTag = secondaryCodeByStudent.get(sid);
           if (secondaryTag && String(cp.class_group || '').trim() === secondaryTag) {
             secondaryPaidByStudent.get(sid).add(d);
-          } else {
+          } else if (!markGuestPaid(sid, d, cp.class_group)) {
             paidByStudent.get(sid).add(d);
           }
         });
@@ -5105,7 +5129,7 @@
           const hasSchedule = !!(groupData.schedule || (groupData.schedule_history || []).length);
           const oneTimeSchedules = Array.isArray(groupData.one_time_schedules) ? groupData.one_time_schedules : [];
 
-          const manualEnrollDates = isSecondary ? new Set() : (manualEnrollByStudent.get(sid) || new Set());
+          const manualEnrollDates = (isSecondary ? secondaryAddedByStudent : manualEnrollByStudent).get(sid) || new Set();
           if (!hasSchedule && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0) return 0;
 
           let studentStartStr = isSecondary
@@ -5161,7 +5185,7 @@
 
           manualEnrollDates.forEach(d => {
             // An admin-added class counts even when the pause/visibility history says hidden on that date
-            if (!scheduledDates.includes(d) && d <= todayDateStr && d >= FLOOR) {
+            if (!scheduledDates.includes(d) && !skippedDates.has(d) && d <= todayDateStr && d >= FLOOR) {
               scheduledDates.push(d);
             }
           });
@@ -5188,6 +5212,15 @@
 
           let unpaidCount = countUnpaidForGroup(primaryGroupCode, false);
           if (student.secondaryGroupCode) unpaidCount += countUnpaidForGroup(student.secondaryGroupCode, true);
+
+          // Classes of other groups the student was added to, each billed on its own
+          guestClassesByStudent.get(sid).forEach(key => {
+            const [date, group] = key.split('|');
+            if (date < FLOOR || date > todayDateStr || (skippedByGroup.get(group) || new Set()).has(date)) return;
+            if (ignoredByStudent.get(sid).has(date) || (absencesByStudent.get(sid) || new Set()).has(date)) return;
+            if (guestPaidByStudent.get(sid).has(key) || (paidByStudent.get(sid).has(date) && !primaryMeetsOn(date))) return;
+            unpaidCount++;
+          });
 
           const debt = unpaidCount * pricePerClass;
           if (debt > 0) {

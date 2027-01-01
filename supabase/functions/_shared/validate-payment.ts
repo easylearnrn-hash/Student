@@ -17,6 +17,8 @@
 // deno-lint-ignore-file no-explicit-any
 
 import {
+  addedGroupsOn,
+  PORTAL_FLOOR,
   buildIndex,
   computeOutstanding,
   type Dataset,
@@ -72,7 +74,12 @@ export function evaluatePayment(ds: Dataset, req: PaymentRequest, todayISO: stri
   // Like the portal: a credit row that covers the whole class pays it; a smaller one is a partial credit.
   // Partial credits are kept per (date, group): a second-group credit only reduces the second-group class.
   const secondaryCode = secondaryGroupOf(student);
-  const creditBucket = (group: unknown) => (secondaryCode && String(group ?? '').trim() === secondaryCode ? secondaryCode : '');
+  const homeCode = String(student.group_name ?? '').trim();
+  const isGuest = (date: string, group: string) => !!group && group !== homeCode && group !== secondaryCode && addedGroupsOn(base, student, date).includes(group);
+  const creditBucket = (date: string, group: unknown) => {
+    const code = String(group ?? '').trim();
+    return (secondaryCode && code === secondaryCode) || isGuest(date, code) ? code : '';
+  };
   const partialKey = (date: string, group: string) => `${date}::${group}`;
   const partialCents = new Map<string, number>();
   const fullCredits: any[] = [];
@@ -81,36 +88,46 @@ export function evaluatePayment(ds: Dataset, req: PaymentRequest, todayISO: stri
     const amt = cp.amount === null || cp.amount === undefined ? priceCents : cents(parseFloat(cp.amount) || 0);
     if (amt >= priceCents) fullCredits.push(cp);
     else if (amt > 0 && date) {
-      const key = partialKey(date, creditBucket(cp.class_group));
+      const key = partialKey(date, creditBucket(date, cp.class_group));
       partialCents.set(key, (partialCents.get(key) || 0) + amt);
     }
   }
   const ix = buildIndex({ ...ds, credits: fullCredits }, todayISO);
 
   const outstanding = computeOutstanding(ix, student, todayISO);
-  const owedDates = outstanding.dates;
-  const owed = new Set(owedDates);
+  const owed = new Set(outstanding.mainDates);
   // The second group is billed separately: its classes arrive as units tagged with that group.
   const secondaryGroup = outstanding.secondaryGroup;
   const owedSecondaryDates = outstanding.secondaryDates;
   const owedSecondary = new Set(owedSecondaryDates);
   const isSecondaryUnit = (u: { group: string }) => !!secondaryGroup && u.group === secondaryGroup;
+  // A class of another group the student was added to. A unit sent without its group still finds it when the main group
+  // is not owed that day.
+  const unitKey = (date: string, group: string) => `${date}::${group}`;
+  const owedGuest = new Set(outstanding.guestClasses.map((c) => unitKey(c.date, c.group)));
+  for (const u of units) {
+    if (isSecondaryUnit(u) || isGuest(u.date, u.group) || owed.has(u.date)) continue;
+    const guest = outstanding.guestClasses.find((c) => c.date === u.date);
+    if (guest) u.group = guest.group;
+  }
   const isAbsentFlow = String(req.invoiceRef || '').startsWith('absent-');
   const absent = new Set(ds.absences.map((a) => String(a.class_date || '').split('T')[0]));
 
   for (const u of units) {
-    const owedHere = isSecondaryUnit(u) ? owedSecondary : owed;
+    const isOwed = isSecondaryUnit(u) ? owedSecondary.has(u.date)
+      : isGuest(u.date, u.group) ? owedGuest.has(unitKey(u.date, u.group))
+      : owed.has(u.date);
     if (isAbsentFlow) {
-      if (!absent.has(u.date) || owedHere.has(u.date)) {
+      if (!absent.has(u.date) || isOwed) {
         return reject('not_payable', `${fmtDate(u.date)} is not an absent class that can be paid. Please refresh your portal.`);
       }
-    } else if (!owedHere.has(u.date)) {
+    } else if (!isOwed) {
       return reject('not_owed', `${fmtDate(u.date)} is not currently owed on this account. Please refresh your portal and try again.`);
     }
   }
 
   const expectedCents = units.reduce(
-    (sum, u) => sum + Math.max(0, priceCents - (partialCents.get(partialKey(u.date, isSecondaryUnit(u) ? secondaryCode : '')) || 0)),
+    (sum, u) => sum + Math.max(0, priceCents - (partialCents.get(partialKey(u.date, creditBucket(u.date, u.group))) || 0)),
     0,
   );
   if (Math.abs(cents(req.subtotal) - expectedCents) > 1) {
@@ -118,9 +135,13 @@ export function evaluatePayment(ds: Dataset, req: PaymentRequest, todayISO: stri
   }
 
   if (!isAbsentFlow) {
-    const selected = new Set(units.filter((u) => !isSecondaryUnit(u)).map((u) => u.date));
+    const selected = new Set(units.filter((u) => !isSecondaryUnit(u) && !isGuest(u.date, u.group)).map((u) => u.date));
     const selectedSecondary = new Set(units.filter((u) => isSecondaryUnit(u)).map((u) => u.date));
-    const missing = owedDates.filter((d) => !selected.has(d));
+    const selectedGuest = new Set(units.map((u) => unitKey(u.date, u.group)));
+    const missing = [
+      ...outstanding.mainDates.filter((d) => !selected.has(d)),
+      ...[...owedGuest].filter((key) => !selectedGuest.has(key)),
+    ];
     const missingSecondary = owedSecondaryDates.filter((d) => !selectedSecondary.has(d));
     if (missing.length > 0 || missingSecondary.length > 0) {
       if (student.allow_partial_payment !== true) {
@@ -154,9 +175,6 @@ export async function loadStudentDataset(sb: any, studentId: string | number): P
 
   const students = await one(sb.from('students').select('*').eq('id', id));
   if (!students.length) return { students: [], groups: [], visibility: [], payments: [], paymentRecords: [], manualEnrollments: [], absences: [], skipped: [], credits: [], loadedAt: Date.now() };
-  const group = String(students[0].group_name || '');
-  const skippedGroups = [group, String(students[0].secondary_group_name || '')].filter(Boolean);
-
   const [groups, visibility, payments, paymentRecords, manualEnrollments, absences, skipped, credits] = await Promise.all([
     one(sb.from('groups').select('*').eq('active', true)),
     one(sb.from('student_visibility_history').select('id, student_id, visible, effective_date').eq('student_id', id).order('effective_date').order('id')),
@@ -164,7 +182,7 @@ export async function loadStudentDataset(sb: any, studentId: string | number): P
     all(() => sb.from('payment_records').select('*').eq('student_id', id).in('status', ['paid', 'excused', 'ignored']).order('id', { ascending: false })),
     one(sb.from('payment_records').select('student_id, date, notes, class_group').eq('student_id', id).eq('payment_method', 'manual_enrollment')),
     one(sb.from('student_absences').select('*').eq('student_id', id)),
-    skippedGroups.length ? one(sb.from('skipped_classes').select('*').in('group_name', skippedGroups)) : Promise.resolve([]),
+    all(() => sb.from('skipped_classes').select('*').gte('class_date', PORTAL_FLOOR).order('id')),
     one(sb.from('credit_payments').select('*').eq('student_id', id)),
   ]);
   return { students, groups, visibility, payments, paymentRecords, manualEnrollments, absences, skipped, credits, loadedAt: Date.now() };

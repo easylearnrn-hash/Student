@@ -36,7 +36,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.1';
 import { supabaseSecretKey } from '../_shared/secret-key.ts';
-import { buildIndex, computeOutstanding, getStudentClassPrice, isFreeStudent, loadCalendarDataset, parseScheduleString, secondaryGroupOf, WEEKDAY_NAMES } from '../_shared/unpaid.ts';
+import { addedGroupsOn, buildIndex, computeOutstanding, getStudentClassPrice, isFreeStudent, loadCalendarDataset, parseScheduleString, secondaryGroupOf, WEEKDAY_NAMES } from '../_shared/unpaid.ts';
 import { addDaysISO, describeSchedule, dueSlot, isValidDateISO, isValidTimeZone, localDateISO, nextRuns, parseHHMM, type PollSchedule } from '../_shared/poll-schedule.ts';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') ?? Deno.env.get('DB_URL') ?? '';
@@ -1015,7 +1015,7 @@ async function processAbsences(a: Automation, chatId: string, classDate: string,
   const byPhone = new Map<string, any[]>();
   if (ix && groupName) {
     for (const s of ix.ds.students) {
-      const inGroup = String(s.group_name ?? '').trim() === groupName || secondaryGroupOf(s) === groupName || ix.manualTag.get(`${s.id}-${classDate}`) === groupName;
+      const inGroup = String(s.group_name ?? '').trim() === groupName || secondaryGroupOf(s) === groupName || addedGroupsOn(ix, s, classDate).includes(groupName);
       if (!inGroup) continue;
       const p = normalizePhone(s.phone, '1');
       if (p.ok) byPhone.set(p.digits!, [...(byPhone.get(p.digits!) ?? []), s]);
@@ -1026,8 +1026,8 @@ async function processAbsences(a: Automation, chatId: string, classDate: string,
     const enrolled = ix!.manual.has(`${s.id}-${classDate}`);
     if (getStudentClassPrice(ix!, s) <= 0 && !enrolled) return false; // nothing can be owed → the Calendar shows no dot
     const o = computeOutstanding(ix!, s, today);
-    const homeGroup = String(s.group_name ?? '').trim() === groupName || ix!.manualTag.get(`${s.id}-${classDate}`) === groupName;
-    return (homeGroup && o.dates.includes(classDate)) || (secondaryGroupOf(s) === groupName && o.secondaryDates.includes(classDate));
+    return (String(s.group_name ?? '').trim() === groupName && o.mainDates.includes(classDate)) ||
+      o.guestClasses.some((c) => c.date === classDate && c.group === groupName) || (secondaryGroupOf(s) === groupName && o.secondaryDates.includes(classDate));
   };
 
   const recipients: { last4: string; status: string; error?: string }[] = [];
