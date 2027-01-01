@@ -4002,6 +4002,16 @@
       // group change. Notes published before they joined, or after they left, never reach them
       // (see add-group-enrollment-boundaries.sql). Nothing needs to be copied from the browser.
 
+      // The group's weekly schedule as it was on dateStr. groups.schedule_history lists its earlier schedules as
+      // [{ schedule, until }], each valid before its `until` date. Kept identical on every page that works out class days
+      // and in supabase/functions/_shared/unpaid.ts.
+      function scheduleOnDate(group, dateStr) {
+        const past = (Array.isArray(group?.schedule_history) ? group.schedule_history : [])
+          .filter(h => h && h.until && dateStr < h.until)
+          .sort((a, b) => (a.until < b.until ? -1 : 1))[0];
+        return String((past ? past.schedule : group?.schedule) || '');
+      }
+
       // ============================================================
       // CARRY FORWARD OLD-GROUP CANCELLATIONS ON GROUP CHANGE
       // ============================================================
@@ -4036,7 +4046,7 @@
         const names = [student.name, ...aliases].map(n => String(n || '').replace(/[^a-zA-Z0-9 ]/g, '').trim()).filter(Boolean);
         const nameFilters = names.map(n => `,payer_name.ilike.%${n}%,resolved_student_name.ilike.%${n}%`).join('');
         const [groupRes, skippedRes, recordsRes, creditsRes, absencesRes, zelleRes, visibilityRes] = await Promise.all([
-          supabaseClient.from('groups').select('group_name, schedule, one_time_schedules').in('group_name', [...groupNames, ...homeNames]),
+          supabaseClient.from('groups').select('group_name, schedule, schedule_history, one_time_schedules').in('group_name', [...groupNames, ...homeNames]),
           supabaseClient.from('skipped_classes').select('class_date').in('group_name', groupNames),
           supabaseClient.from('payment_records').select('date, status, payment_method, class_group, notes').eq('student_id', student.id),
           supabaseClient.from('credit_payments').select('class_date, applied_class_date, class_group').eq('student_id', student.id),
@@ -4054,23 +4064,20 @@
         const homeGroup = homeGroupCode
           ? (groupRes.data || []).find(g => canonicalizeGroupCode(g.group_name || '') === canonicalizeGroupCode(homeGroupCode))
           : null;
-        const scheduleStr = group && group.schedule ? group.schedule : '';
         const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        const scheduleDays = new Set(dayNames.filter(d => scheduleStr.includes(d) || scheduleStr.includes(d.slice(0, 3))));
-        const homeScheduleStr = homeGroup && homeGroup.schedule ? homeGroup.schedule : '';
         const homeOneTimeDays = new Set((Array.isArray(homeGroup && homeGroup.one_time_schedules) ? homeGroup.one_time_schedules : [])
           .map(ot => toDay(ot && ot.date)).filter(Boolean));
         const homeMeetsOn = dateStr => {
           if (!homeGroup) return false;
           const dayName = dayNames[new Date(`${dateStr}T12:00:00`).getDay()];
-          return homeScheduleStr.includes(dayName) || homeScheduleStr.includes(dayName.slice(0, 3)) || homeOneTimeDays.has(dateStr);
+          return scheduleOnDate(homeGroup, dateStr).includes(dayName.slice(0, 3)) || homeOneTimeDays.has(dateStr);
         };
         const deleteUntaggedPaid = dateStr => { if (!homeMeetsOn(dateStr)) classDates.delete(dateStr); };
         const classDates = new Set();
         for (let d = new Date(`${fromDate}T12:00:00`), guard = 0; guard < 800; d.setDate(d.getDate() + 1), guard++) {
           const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
           if (iso >= todayLA) break;
-          if (scheduleDays.has(dayNames[d.getDay()])) classDates.add(iso);
+          if (scheduleOnDate(group, iso).includes(dayNames[d.getDay()].slice(0, 3))) classDates.add(iso);
         }
         (Array.isArray(group && group.one_time_schedules) ? group.one_time_schedules : []).forEach(ot => {
           const day = toDay(ot && ot.date);
@@ -4712,7 +4719,6 @@
       async function buildDebtAlertSection(sourceStudents) {
         const FLOOR = '2026-05-01';
         const daysOfWeek = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        const fullDayMap = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
 
         const mount = document.getElementById('debtAlertMount');
         if (!mount) return;
@@ -4811,7 +4817,7 @@
             ? supabaseClient.from('skipped_classes').select('group_name,class_date').in('group_name', groupCodes).gte('class_date', FLOOR)
             : Promise.resolve({ data: [], error: null }),
           groupCodes.length
-            ? supabaseClient.from('groups').select('group_name,schedule,one_time_schedules').in('group_name', groupCodes)
+            ? supabaseClient.from('groups').select('group_name,schedule,schedule_history,one_time_schedules').in('group_name', groupCodes)
             : Promise.resolve({ data: [], error: null }),
           fetchAllRows(() => supabaseClient.from('payments').select('for_class,for_class_dates,email_date,payer_name,resolved_student_name,student_id,linked_student_id').order('id')),
           supabaseClient.from('credit_payments').select('student_id,class_date,applied_class_date,class_group').in('student_id', studentIds),
@@ -4994,10 +5000,9 @@
 
           const primaryGroupCode = student.groupCode || canonicalizeGroupCode(student.group || '');
           const primaryData = schedulesByGroup.get(primaryGroupCode) || {};
-          const primaryScheduleStr = String(primaryData.schedule || '');
           const primaryMeetsOn = dateStr => {
             const dayName = daysOfWeek[new Date(`${dateStr}T12:00:00`).getDay()];
-            return primaryScheduleStr.includes(dayName) || primaryScheduleStr.includes(dayName.slice(0, 3)) ||
+            return scheduleOnDate(primaryData, dateStr).includes(dayName.slice(0, 3)) ||
               (Array.isArray(primaryData.one_time_schedules) && primaryData.one_time_schedules.some(ot => ot && ot.date && String(ot.date).substring(0, 10) === dateStr));
           };
 
@@ -5005,19 +5010,11 @@
           // (or an untagged one for a day the main group has no class) pays it.
           const countUnpaidForGroup = (groupCode, isSecondary) => {
           const groupData = schedulesByGroup.get(groupCode) || {};
-          const scheduleStr = String(groupData.schedule || '');
+          const hasSchedule = !!(groupData.schedule || (groupData.schedule_history || []).length);
           const oneTimeSchedules = Array.isArray(groupData.one_time_schedules) ? groupData.one_time_schedules : [];
 
-          const scheduleActiveDays = [];
-          ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach(name => {
-            if (scheduleStr.includes(name)) {
-              const full = fullDayMap[name] || name;
-              if (!scheduleActiveDays.includes(full)) scheduleActiveDays.push(full);
-            }
-          });
-
           const manualEnrollDates = isSecondary ? new Set() : (manualEnrollByStudent.get(sid) || new Set());
-          if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0) return 0;
+          if (!hasSchedule && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0) return 0;
 
           let studentStartStr = isSecondary
             ? (student.secondaryGroupSince || (student.start_date ? String(student.start_date).split('T')[0] : null))
@@ -5043,7 +5040,7 @@
             const dateStr = normalizeDate(d);
             if (studentStartStr && dateStr < studentStartStr && !manualEnrollDates.has(dateStr)) continue;
             if (!isStudentActiveOnDate(student, dateStr, visibilityHistory)) continue;
-            if (!scheduleActiveDays.includes(daysOfWeek[d.getDay()])) continue;
+            if (!scheduleOnDate(groupData, dateStr).includes(daysOfWeek[d.getDay()].slice(0, 3))) continue;
             if (skippedDates.has(dateStr)) continue;
             scheduledDates.push(dateStr);
           }
@@ -5061,7 +5058,7 @@
           }
 
           if (!scheduledDates.includes(todayDateStr)) {
-            const isRecurringToday = scheduleActiveDays.includes(daysOfWeek[todayDate.getDay()]);
+            const isRecurringToday = scheduleOnDate(groupData, todayDateStr).includes(daysOfWeek[todayDate.getDay()].slice(0, 3));
             const hasOneTimeToday = oneTimeSchedules.some(ot => (ot && ot.date ? String(ot.date).substring(0, 10) : '') === todayDateStr);
             const isEligibleToday = (!studentStartStr || todayDateStr >= studentStartStr) && !skippedDates.has(todayDateStr);
             if (isEligibleToday && (isRecurringToday || hasOneTimeToday)) {

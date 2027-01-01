@@ -3090,6 +3090,16 @@
       domCache.clear();
     }
 
+    // The group's weekly schedule as it was on dateStr. groups.schedule_history lists its earlier schedules as
+    // [{ schedule, until }], each valid before its `until` date. Kept identical on every page that works out class days
+    // and in supabase/functions/_shared/unpaid.ts.
+    function scheduleOnDate(group, dateStr) {
+      const past = (Array.isArray(group?.schedule_history) ? group.schedule_history : [])
+        .filter(h => h && h.until && dateStr < h.until)
+        .sort((a, b) => (a.until < b.until ? -1 : 1))[0];
+      return String((past ? past.schedule : group?.schedule) || '');
+    }
+
     // ===== PERFORMANCE: DEBOUNCE HELPER =====
     function debounce(func, wait) {
       let timeout;
@@ -6931,7 +6941,7 @@
 
         // Load all necessary data in parallel
         const [groupRes, prRes, zelleRes, absRes, skippedRes, creditRes] = await Promise.all([
-          supabaseClient.from('groups').select('schedule, one_time_schedules').eq('group_name', groupName).single(),
+          supabaseClient.from('groups').select('schedule, schedule_history, one_time_schedules').eq('group_name', groupName).single(),
           studentIds.length > 0
             ? supabaseClient.from('payment_records').select('student_id, date, status')
                 .in('student_id', studentIds).gte('date', DEBT_FLOOR)
@@ -6990,12 +7000,7 @@
         // Skipped class dates for this group
         const skippedSet = new Set((skippedRes.data || []).map(s => (s.class_date || '').split('T')[0]));
 
-        // Parse group schedule into weekday numbers (0=Sun … 6=Sat)
-        const DAY_MAP = {sun:0,mon:1,tue:2,wed:3,thu:4,fri:5,sat:6};
-        const weekdays = (groupData.schedule || '').toLowerCase().split(',').map(seg => {
-          const m = seg.trim().match(/^(sun|mon|tue|wed|thu|fri|sat)/);
-          return m ? DAY_MAP[m[1]] : null;
-        }).filter(d => d !== null);
+        const DAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
         const oneTimeDates = new Set(
           (Array.isArray(groupData.one_time_schedules) ? groupData.one_time_schedules : [])
@@ -7021,7 +7026,7 @@
           for (let d = new Date(startFloor + 'T12:00:00'); ; d.setDate(d.getDate() + 1)) {
             const dateStr = d.toISOString().split('T')[0];
             if (dateStr > todayStr) break;
-            if (!weekdays.includes(d.getDay()) && !oneTimeDates.has(dateStr)) continue;
+            if (!scheduleOnDate(groupData, dateStr).includes(DAY_ABBR[d.getDay()]) && !oneTimeDates.has(dateStr)) continue;
             if (skippedSet.has(dateStr)) continue;
             if (covered.has(dateStr) || absent.has(dateStr)) continue;
             unpaidCount++;

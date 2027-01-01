@@ -43,6 +43,7 @@ import {
   oneTimeDatesOf,
   parseScheduleString,
   parseTimeToMinutes,
+  scheduleOnDate,
   statusBlock,
   WEEKDAY_NAMES,
   weekdayIndex,
@@ -520,7 +521,7 @@ export function dueSlots(settings: any, groups: any[], skipped: Set<string>, now
       for (const g of groups) {
         if (skipped.has(`${date}-${g.group_name}`)) continue;
         const sessions: number[] = [];
-        for (const sess of parseScheduleString(g.schedule)) {
+        for (const sess of parseScheduleString(scheduleOnDate(g, date))) {
           if (sess.day !== WEEKDAY_NAMES[dow]) continue;
           const m = parseTimeToMinutes(sess.time);
           if (m !== null) sessions.push(m);
@@ -969,12 +970,12 @@ async function actionNotifyClassCancelled(body: any, userId: string) {
   // Only announce a cancellation that is actually recorded in the Calendar.
   const [cancelled, grp] = await Promise.all([
     sb.from('skipped_classes').select('id').eq('group_name', group).eq('class_date', date).eq('skip_type', 'class-canceled').limit(1),
-    sb.from('groups').select('schedule, one_time_schedules').eq('group_name', group).maybeSingle(),
+    sb.from('groups').select('schedule, schedule_history, one_time_schedules').eq('group_name', group).maybeSingle(),
   ]);
   if (!cancelled.data?.length) return { status: 'skipped', reason: 'not_cancelled' };
 
   const times: string[] = [];
-  for (const s of parseScheduleString(grp.data?.schedule)) if (s.day === WEEKDAY_NAMES[weekdayIndex(date)]) times.push(s.time);
+  for (const s of parseScheduleString(scheduleOnDate(grp.data, date))) if (s.day === WEEKDAY_NAMES[weekdayIndex(date)]) times.push(s.time);
   for (const ot of Array.isArray(grp.data?.one_time_schedules) ? grp.data!.one_time_schedules : []) {
     if (String(ot?.date || '').split('T')[0] === date && ot?.time) times.push(String(ot.time));
   }

@@ -2192,22 +2192,14 @@
         // find the nearest scheduled class date within ±7 days and add the same
         // student IDs under that class date as well.
         const scheduledClassDates = new Set();
-        const dayMap = { Monday:1, Tuesday:2, Wednesday:3, Thursday:4, Friday:5, Saturday:6, Sunday:0,
-                         Mon:1, Tue:2, Wed:3, Thu:4, Fri:5, Sat:6, Sun:0 };
         groupsData.forEach(group => {
-          if (!group.schedule || group.active === false) return;
-          const activeDayNums = Object.entries(dayMap)
-            .filter(([name]) => group.schedule.includes(name))
-            .map(([, num]) => num);
-          if (activeDayNums.length === 0) return;
+          if (group.active === false) return;
           const today = new Date(); today.setHours(0,0,0,0);
           // Cover 120 days back (4 months) to handle cross-month bulk payments
           for (let i = 0; i <= 120; i++) {
             const d = new Date(today); d.setDate(today.getDate() - i);
-            if (activeDayNums.includes(d.getDay())) {
-              const ds = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-              scheduledClassDates.add(ds);
-            }
+            const ds = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+            if (isWeeklyClassDay(ds, group)) scheduledClassDates.add(ds);
           }
         });
 
@@ -2343,11 +2335,8 @@
         // A payment made for that day WITHOUT a group tag still pays the one-time class when the student's own group
         // has no class that day (so it cannot be meant for the home group).
         if (!hasPayment && isCrossGroup) {
-          const [cy, cm, cd] = normalizedDateStr.split('-').map(Number);
           const homeGroup = (groupsData || []).find(g => String(g.group_name) === String(student.group_name));
-          const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-          const dow = dayNames[new Date(cy, cm - 1, cd).getDay()];
-          const homeMeets = !!(homeGroup && homeGroup.schedule && (homeGroup.schedule.includes(dow) || homeGroup.schedule.includes(dow.slice(0, 3))));
+          const homeMeets = !!(homeGroup && isWeeklyClassDay(normalizedDateStr, homeGroup));
           const homeOneTime = !!(homeGroup && Array.isArray(homeGroup.one_time_schedules) && homeGroup.one_time_schedules.some(ot => ot && ot.date && String(ot.date).substring(0, 10) === normalizedDateStr));
           if (!homeMeets && !homeOneTime) {
             hasPayment = (paymentRecordsData || []).some(pr =>
@@ -2744,9 +2733,19 @@
         return sessions;
       }
 
+      // The group's weekly schedule as it was on dateStr. groups.schedule_history lists its earlier schedules as
+      // [{ schedule, until }], each valid before its `until` date. Kept identical on every page that works out class days
+      // and in supabase/functions/_shared/unpaid.ts.
+      function scheduleOnDate(group, dateStr) {
+        const past = (Array.isArray(group?.schedule_history) ? group.schedule_history : [])
+          .filter(h => h && h.until && dateStr < h.until)
+          .sort((a, b) => (a.until < b.until ? -1 : 1))[0];
+        return String((past ? past.schedule : group?.schedule) || '');
+      }
+
       // Check if a date matches a group's schedule
       function isScheduledClassDate(dateStr, group) {
-        if (!group || !group.schedule) return false;
+        if (!group) return false;
         // A closed group keeps its past classes but has none from today on
         if (group.active === false && dateStr >= getLATodayISO()) return false;
         return isWeeklyClassDay(dateStr, group);
@@ -2755,7 +2754,7 @@
       const scheduleDaysCache = new Map(); // schedule text -> Set of weekday names
 
       function isWeeklyClassDay(dateStr, group) {
-        const schedule = group.schedule;
+        const schedule = scheduleOnDate(group, dateStr);
         if (!schedule) return false;
         if (!scheduleDaysCache.has(schedule)) {
           scheduleDaysCache.set(schedule, new Set(parseScheduleString(schedule).map(session => session.day)));

@@ -7494,6 +7494,7 @@
         
         const scheduleData = {
           schedule: matchingGroup.schedule || '',
+          schedule_history: matchingGroup.schedule_history || [],
           one_time_schedules: matchingGroup.one_time_schedules || [],
           description: matchingGroup.description || '',
           updated_at: matchingGroup.updated_at ? new Date(matchingGroup.updated_at) : null
@@ -9049,17 +9050,29 @@
     // updatePaymentUI). Share one in-flight/recent result for a few seconds; Pay Now passes
     // { fresh: true } so the amount charged is always re-verified against the database.
     const _unpaidCalcCache = { key: null, at: 0, promise: null };
+
+    // The group's weekly schedule as it was on dateStr. groups.schedule_history lists its earlier schedules as
+    // [{ schedule, until }], each valid before its `until` date. Kept identical on every page that works out class days
+    // and in supabase/functions/_shared/unpaid.ts.
+    function scheduleOnDate(group, dateStr) {
+      const past = (Array.isArray(group?.schedule_history) ? group.schedule_history : [])
+        .filter(h => h && h.until && dateStr < h.until)
+        .sort((a, b) => (a.until < b.until ? -1 : 1))[0];
+      return String((past ? past.schedule : group?.schedule) || '');
+    }
+
     function calculateUnpaidFromSchedule(student, payments, groupScheduleData, opts = {}) {
       const key = [
         student && student.id,
         groupScheduleData && groupScheduleData.schedule,
-        JSON.stringify((groupScheduleData && groupScheduleData.one_time_schedules) || [])
+        JSON.stringify((groupScheduleData && groupScheduleData.one_time_schedules) || []),
+        JSON.stringify((groupScheduleData && groupScheduleData.schedule_history) || [])
       ];
       // The secondary group's schedule is fetched inside the impl; key on what is already cached for it
       const _secCode = getStudentSecondaryGroup(student);
       if (_secCode) {
         const _secCached = getCachedData(`group-schedule-${_secCode}`);
-        key.push(_secCode, student.secondary_group_since || '', _secCached && _secCached.schedule, JSON.stringify((_secCached && _secCached.one_time_schedules) || []));
+        key.push(_secCode, student.secondary_group_since || '', _secCached && _secCached.schedule, JSON.stringify((_secCached && _secCached.one_time_schedules) || []), JSON.stringify((_secCached && _secCached.schedule_history) || []));
       }
       const cacheKey = key.join('|');
       const now = Date.now();
@@ -9369,39 +9382,24 @@
 
       const startDate = new Date(ABSOLUTE_FLOOR.getTime());
 
-      const scheduleStr = (groupScheduleData && groupScheduleData.schedule) ? groupScheduleData.schedule : '';
       const oneTimeSchedules = Array.isArray(groupScheduleData?.one_time_schedules)
         ? groupScheduleData.one_time_schedules
         : [];
       const daysOfWeek  = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-      const fullDayMap  = { Mon:'Monday', Tue:'Tuesday', Wed:'Wednesday', Thu:'Thursday', Fri:'Friday', Sat:'Saturday', Sun:'Sunday' };
 
-      // Collect active days
-      const scheduleActiveDays = [];
-      ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach(name => {
-        if (scheduleStr.includes(name)) {
-          const full = fullDayMap[name] || name;
-          if (!scheduleActiveDays.includes(full)) scheduleActiveDays.push(full);
-        }
-      });
-
-      // Secondary group's recurring days / one-time classes (empty when the student has no second group)
-      const secondaryScheduleStr = (secondaryGroup && secondaryScheduleData && secondaryScheduleData.schedule) ? secondaryScheduleData.schedule : '';
+      // Does the group have a weekly class on this date, under the schedule it had then?
+      const hasWeeklyClass = (groupData, dateStr) => {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        return scheduleOnDate(groupData, dateStr).includes(daysOfWeek[new Date(y, m - 1, d).getDay()].slice(0, 3));
+      };
+      const hasAnySchedule = groupData => !!(groupData && (groupData.schedule || (groupData.schedule_history || []).length));
+      const secondarySchedule = secondaryGroup ? secondaryScheduleData : null;
       const secondaryOneTimeSchedules = (secondaryGroup && Array.isArray(secondaryScheduleData?.one_time_schedules))
         ? secondaryScheduleData.one_time_schedules
         : [];
-      const secondaryActiveDays = [];
-      if (secondaryScheduleStr) {
-        ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach(name => {
-          if (secondaryScheduleStr.includes(name)) {
-            const full = fullDayMap[name] || name;
-            if (!secondaryActiveDays.includes(full)) secondaryActiveDays.push(full);
-          }
-        });
-      }
 
-      if (scheduleActiveDays.length === 0 && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0 && crossGroupManualEnrollments.length === 0
-          && secondaryActiveDays.length === 0 && secondaryOneTimeSchedules.length === 0) {
+      if (!hasAnySchedule(groupScheduleData) && oneTimeSchedules.length === 0 && manualEnrollDates.size === 0 && crossGroupManualEnrollments.length === 0
+          && !hasAnySchedule(secondarySchedule) && secondaryOneTimeSchedules.length === 0) {
         return { unpaidAmount: 0, unpaidClasses: [], absentClasses: [], hasSchedule: false };
       }
 
@@ -9413,7 +9411,7 @@
         const dateStr = `${year}-${month}-${day}`;
         if (_studentStartStr && dateStr < _studentStartStr && !manualEnrollDates.has(dateStr)) continue; // Match Calendar logic
         if (!isStudentActiveOnDate(dateStr)) continue;
-        if (!scheduleActiveDays.includes(daysOfWeek[d.getDay()])) continue;
+        if (!hasWeeklyClass(groupScheduleData, dateStr)) continue;
         if (skippedDates.has(dateStr)) continue;
         // Always include today — debt is owed for today's class regardless of whether it has started yet
         scheduledDates.push(dateStr);
@@ -9437,11 +9435,7 @@
       // Defensive parity guard: always include TODAY if it's a scheduled class day.
       // This prevents timezone/format edge cases from silently dropping today's debt row.
       if (!scheduledDates.includes(todayDateStr)) {
-        const todayWeekday = nowParts.weekday || '';
-        const todayAbbrev = todayWeekday ? todayWeekday.slice(0, 3) : '';
-        const isRecurringToday = [todayWeekday, todayAbbrev]
-          .filter(Boolean)
-          .some(name => scheduleStr.includes(name));
+        const isRecurringToday = hasWeeklyClass(groupScheduleData, todayDateStr);
 
         const hasOneTimeToday = oneTimeSchedules.some(ot => {
             const otDate = ot?.date ? ot.date.substring(0, 10) : null;
@@ -9530,8 +9524,7 @@
         // has no class that day (so it cannot be meant for the home group). Without this, a student who paid for a
         // class she was added to as a guest kept showing it as unpaid.
         if (!groupPaymentRecord) {
-          const [cy, cm, cd] = date.split('-').map(Number);
-          const homeGroupMeets = scheduleActiveDays.includes(daysOfWeek[new Date(cy, cm - 1, cd).getDay()])
+          const homeGroupMeets = hasWeeklyClass(groupScheduleData, date)
             || oneTimeSchedules.some(ot => ot && ot.date && ot.date.substring(0, 10) === date);
           if (!homeGroupMeets) {
             groupPaymentRecord = prRecords.find(pr => {
@@ -9571,11 +9564,8 @@
       // Counted on top of — never inside — the home-group loop, so a date with two classes yields two units.
       let secondaryPaidDatesOut = new Set();
       if (secondaryGroup) {
-        const primaryMeetsOn = (dateStr) => {
-          const [py, pm, pd] = dateStr.split('-').map(Number);
-          return scheduleActiveDays.includes(daysOfWeek[new Date(py, pm - 1, pd).getDay()])
-            || oneTimeSchedules.some(ot => ot && ot.date && ot.date.substring(0, 10) === dateStr);
-        };
+        const primaryMeetsOn = (dateStr) => hasWeeklyClass(groupScheduleData, dateStr)
+          || oneTimeSchedules.some(ot => ot && ot.date && ot.date.substring(0, 10) === dateStr);
 
         // Untagged payments only pay a secondary class on a date the home group has no class (same rule as the
         // cross-group one-time fallback above); they are the only way a payment without class_group can apply.
@@ -9614,7 +9604,7 @@
         for (let d = new Date(floorY, floorM - 1, floorD); d <= todayLA; d.setDate(d.getDate() + 1)) {
           const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
           if (dateStr < secondaryStartStr) continue;
-          if (!secondaryActiveDays.includes(daysOfWeek[d.getDay()])) continue;
+          if (!hasWeeklyClass(secondarySchedule, dateStr)) continue;
           if (secondarySkippedDates.has(dateStr)) continue;
           if (!isStudentActiveOnDate(dateStr)) continue;
           secondaryClassDates.add(dateStr);

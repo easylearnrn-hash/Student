@@ -172,9 +172,19 @@ export function parseTimeToMinutes(value: unknown): number | null {
   return h * 60 + min;
 }
 
+/**
+ * The group's weekly schedule as it was on dateStr. groups.schedule_history lists its earlier schedules as
+ * [{ schedule, until }], each valid before its `until` date. Same rule as scheduleOnDate() in the web pages.
+ */
+export function scheduleOnDate(group: any, dateStr: string): string {
+  const past = (Array.isArray(group?.schedule_history) ? group.schedule_history : [])
+    .filter((h: any) => h && h.until && dateStr < h.until)
+    .sort((a: any, b: any) => (a.until < b.until ? -1 : 1))[0];
+  return String((past ? past.schedule : group?.schedule) || '');
+}
+
 export function isScheduledClassDate(dateStr: string, group: any): boolean {
-  if (!group?.schedule) return false;
-  const sessions = parseScheduleString(group.schedule);
+  const sessions = parseScheduleString(scheduleOnDate(group, dateStr));
   if (!sessions.length) return false;
   const dayName = WEEKDAY_NAMES[weekdayIndex(dateStr)];
   return sessions.some((s) => s.day === dayName);
@@ -285,22 +295,17 @@ export function buildIndex(ds: Dataset, todayISO: string): Index {
 
   // Orphan payments (recorded on a non-class day) count for the nearest class date within ±7 days.
   const scheduled = new Set<string>();
-  const dayNums: Record<string, number> = {
-    Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6, Sunday: 0,
-    Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 0,
-  };
   for (const g of ds.groups) {
-    if (!g.schedule) continue;
-    const active = Object.entries(dayNums).filter(([name]) => g.schedule.includes(name)).map(([, n]) => n);
-    if (!active.length) continue;
     for (let i = 0; i <= 120; i++) {
       const d = addDays(todayISO, -i);
-      if (active.includes(weekdayIndex(d))) scheduled.add(d);
+      if (isScheduledClassDate(d, g)) scheduled.add(d);
     }
   }
   const scheduledNums = [...scheduled].map((d) => ({ d, n: dayNumber(d) }));
   for (const [payDate, ids] of [...paymentIndex.entries()]) {
     if (scheduled.has(payDate) || !ISO_RE.test(payDate)) continue;
+    // A payment for a real class day (an upcoming class or a one-time class) belongs to that day only, as in the Calendar.
+    if (ds.groups.some((g) => isScheduledClassDate(payDate, g) || oneTimeDatesOf(g).has(payDate))) continue;
     const pn = dayNumber(payDate);
     let best: string | null = null;
     let bestDiff = Infinity;
